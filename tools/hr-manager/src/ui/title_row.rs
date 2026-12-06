@@ -3,13 +3,27 @@
 //! 最小化、最大化/还原、关闭都挂在 `window_control_area` 上，由窗口系统自己
 //! 处理点击、双击最大化与贴靠布局；这里只负责画图标和悬停底色。
 
+use std::sync::{Arc, OnceLock};
+
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName};
 use gpui_kit::*;
 
 use crate::ui::tokens::{Palette, SMALL_SIZE};
 
-/// 标题行左侧的心形图标。gpui 把 SVG 当 alpha 掩模上色，fill 只需不透明。
-const HEART_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#FFFFFF" d="M16 29C9 23 2 17.5 2 10.8 2 6 5.6 3 9.6 3c2.6 0 5 1.3 6.4 3.6C17.4 4.3 19.8 3 22.4 3 26.4 3 30 6 30 10.8c0 6.7-7 12.2-14 18.2z"/></svg>"##;
+/// 标题行用的应用图标，和 exe 里嵌的 ICON 是同一张图的 32px 版本。
+///
+/// 不能用 svg：gpui 把 SVG 当单色 alpha 掩模渲染，圆角方牌会整块涂成一个颜色，
+/// 位图才保留图标本身的配色。
+fn app_icon() -> Arc<Image> {
+    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../assets/heart-32.png").to_vec(),
+        ))
+    })
+    .clone()
+}
 
 /// 标题行高度。
 const HEIGHT: f32 = 32.0;
@@ -75,13 +89,7 @@ pub fn title_row(p: &Palette, window: &Window, cx: &App) -> AnyElement {
                 .gap(px(8.0))
                 .pl(px(16.0))
                 .window_control_area(WindowControlArea::Drag)
-                .child(
-                    svg()
-                        .data(HEART_SVG)
-                        .size(px(16.0))
-                        .flex_none()
-                        .text_color(p.accent),
-                )
+                .child(img(app_icon()).size(px(16.0)).flex_none())
                 .child(
                     div()
                         .text_size(px(SMALL_SIZE))
