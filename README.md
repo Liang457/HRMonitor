@@ -14,17 +14,15 @@ BLE 心率设备（心率广播） ──BLE──▶ hr-daemon.exe ──写─
 
 daemon 只负责采集和写共享内存，蓝牙全在它这边；三个读端各自去读，互不依赖。
 
-`hr-manager.exe` 是管理器：托盘常驻，配置面板（WebView2 渲染的单文件 HTML，由
-[panel-src](tools/hr-manager/panel-src) 用 @material/web 官方组件构建）按需弹出、
-关闭即整体销毁；同一个 exe 带 CLI 子命令，开机自启、选表扫描、重启采集都在它身上，
+`hr-manager.exe` 是管理器：托盘常驻，配置面板（gpui-kit 原生界面，直接编译进 exe）按需
+弹出、关闭即整体销毁；同一个 exe 带 CLI 子命令，开机自启、选表扫描、重启采集都在它身上，
 第三方插件的部署改成了"打开插件目录 + 手动复制"的引导。面板右上角有 hr-daemon 启停
 开关；两进程互相监测：daemon 默认监视 manager（manager 不在则宽限几秒自行退出），
 manager 发现 daemon 意外退出只提示，不自动拉起。
 
 BLE 走 Windows SDK 自带的 C++/WinRT（链接 `windowsapp.lib`），两个插件只依赖 `kernel32`；
-hr-manager 的 GUI 栈（wry + tao + tray-icon）、构建期嵌版本信息的 winresource、面板的
-@material/web + esbuild 构建链是仅有的第三方依赖（后者只在构建面板时用）。第三方组件的
-授权情况见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+hr-manager 的 GUI 栈（gpui-kit + tray-icon）与构建期嵌版本信息的 winresource 是仅有的
+第三方依赖。第三方组件的授权情况见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 功能
 
@@ -60,8 +58,8 @@ HRMonitor\
 ├─ ab-plugin\                  afterburner_hr_plugin.dll（C++，x86）：Afterburner 监控数据源
 ├─ tm-plugin\                  trafficmonitor_hr_plugin.dll（C++，x64）：TrafficMonitor 插件
 ├─ tools\
-│  ├─ hr-manager\              hr-manager.exe（Rust + wry）：托盘/配置面板/CLI
-│  │  └─ panel-src\            面板源码（@material/web + esbuild），构建出 src/assets/index.html
+│  ├─ hr-manager\              hr-manager.exe（Rust + gpui-kit）：托盘/原生面板/CLI
+│  │  └─ src\ui\               原生面板（配色/布局/动作，直接编译进 exe）
 │  ├─ mahm-probe\              读 Afterburner 共享内存的小脚本，排查用
 │  └─ osd_test\                osd_test.exe（C++）：D3D11 清屏窗口，验证 OSD 用
 ├─ scripts\                    发行打包 / 迁移 / 旧自启清理脚本
@@ -72,9 +70,8 @@ HRMonitor\
 
 ### 构建
 
-需要 MSVC（VS 2019/2022/2026 的 Build Tools 都行，要包含 x86 目标）、Rust 工具链
-（只有 hr-manager 需要，[rustup.rs](https://rustup.rs) 默认选项即可）和 Node.js（只有
-面板源码构建需要，面板构建链见 `tools/hr-manager/panel-src/`）。
+需要 MSVC（VS 2019/2022/2026 的 Build Tools 都行，要包含 x86 目标）和 Rust 工具链
+（只有 hr-manager 需要，[rustup.rs](https://rustup.rs) 默认选项即可）。
 
 ```cmd
 cmd /c daemon\build.cmd           :: -> build\hr-daemon.exe            (C++, x64)
@@ -82,18 +79,16 @@ cmd /c ab-plugin\build.cmd        :: -> build\plugins\afterburner_hr_plugin.dll 
 cmd /c tm-plugin\build.cmd        :: -> build\plugins\trafficmonitor_hr_plugin.dll (C++, x64)
 cmd /c tools\osd_test\build.cmd   :: -> build\osd_test.exe             (C++, x64)
 
-cd tools\hr-manager\panel-src     :: 面板源码 → 单文件产物（cargo 编译前它必须存在）
-npm install
-node build.mjs                    :: -> tools\hr-manager\src\assets\index.html
-cd ..\..
-
-cmd /c tools\hr-manager\build.cmd :: -> build\hr-manager.exe           (Rust + WebView2 GUI)
+cmd /c tools\hr-manager\build.cmd :: -> build\hr-manager.exe           (Rust + gpui 原生面板)
 ```
 
-hr-manager 首次构建要联网拉依赖（Cargo.lock 已锁版本），面板首次构建同样要联网
-（package-lock.json 锁版本），之后可离线重建，其余部分不依赖网络；面板用系统自带的
-WebView2 渲染。各 `.cmd` 用 `vswhere` 找 MSVC，不绑死 VS 版本；C++ 产物是 `/MT` 静态
-CRT，目标机器不用装 VC++ 运行库。
+hr-manager 首次构建要联网拉依赖（Cargo.lock 已锁版本），之后可离线重建。面板是
+gpui-kit 原生界面，直接编译进 exe，不需要额外的浏览器运行时。各 `.cmd` 用 `vswhere` 找
+MSVC，不绑死 VS 版本；C++ 产物是 `/MT` 静态 CRT，目标机器不用装 VC++ 运行库。
+
+**release 必须在 Windows 宿主上构建**：gpui 的 Windows 后端要用 Windows SDK 的 `fxc.exe`
+生成着色器，Linux 上只能跑 `cargo check --target x86_64-pc-windows-gnu`，`cargo build
+--release` 会卡在着色器生成。
 
 `ab-plugin` 必须是 x86：`MSIAfterburner.exe` 是 32 位进程（PE `0x14C`），加载不了 x64
 DLL。daemon 是 x64 不影响，两边只通过共享内存交换数据。`ab-plugin\build.cmd` 自己用
@@ -110,14 +105,12 @@ DLL。daemon 是 x64 不影响，两边只通过共享内存交换数据。`ab-p
 版本号是两回事）。
 
 发行版由 [GitHub Actions](.github/workflows/release.yml) 构建：push 到 main 出
-Artifacts，推 `v*` 标签建 Release 并附完整发行包。CI 在 hr-manager 之前先装 Node 并
-`npm ci && node build.mjs` 构建面板单文件。组装/校验/压缩都收在
-`scripts\pack.ps1`，本地打一个同样的包：
+Artifacts，推 `v*` 标签建 Release 并附完整发行包。面板直接编译进 hr-manager，没有
+单独的构建步骤。组装/校验/压缩都收在 `scripts\pack.ps1`，本地打一个同样的包：
 `powershell -ExecutionPolicy Bypass -File scripts\pack.ps1`（产物在 `dist\`）。
 发行目录的根只放 exe 和 README.md，其余各归子目录：`config\`（示例配置）、`docs\`
 （LICENSE、THIRD_PARTY_NOTICES.md）、`plugins\`（两个 DLL 和各自的同名 json）、
-`scripts\`。运行后生成的日志和 WebView2 数据分别落在 `log\`、`webview2\`，根目录
-不会多出别的东西。
+`scripts\`。运行后生成的日志落在 `log\`，根目录不会多出别的东西。
 `tm-plugin\PluginInterface.h` 取自
 TrafficMonitor V1.86，是"反996许可证"，发布前看一眼
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

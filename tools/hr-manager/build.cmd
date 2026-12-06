@@ -1,5 +1,5 @@
 @echo off
-REM tools/hr-manager/build.cmd -- build hr-manager.exe (Rust + wry GUI)
+REM tools/hr-manager/build.cmd -- build hr-manager.exe (Rust + gpui native panel)
 REM Usage: cmd /c build.cmd   (also works when called with an absolute path)
 setlocal
 cd /d "%~dp0"
@@ -11,7 +11,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM First build needs network to fetch crates (wry/tao/tray-icon); Cargo.lock
+REM First build needs network to fetch crates (gpui-kit/tray-icon); Cargo.lock
 REM pins the versions, so later rebuilds are reproducible. Repo policy: the
 REM GUI stack is the only place third-party crates are allowed.
 echo [build] cargo build --release ...

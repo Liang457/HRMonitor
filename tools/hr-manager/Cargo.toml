@@ -1,11 +1,11 @@
 [package]
 name = "hr-manager"
-version = "1.3.3"
+version = "1.4.0"
 edition = "2021"
-description = "管理器：BLE 心率 → TrafficMonitor + Afterburner OSD（托盘 + 配置面板 + CLI）"
+description = "管理器：BLE 心率 → TrafficMonitor + Afterburner OSD（托盘 + 原生面板 + CLI）"
 license = "MIT"
 
-# GUI 栈依赖 wry(WebView2) + tao(窗口/事件循环) + tray-icon(托盘)。
+# GUI 栈依赖 gpui-kit（窗口/事件循环/原生控件）与 tray-icon（托盘）。
 # 这是 hr-manager 专属的例外：本 crate 之外的项目部分仍然不引第三方库。
 # Cargo.lock 锁版本；首次构建需要联网拉依赖，之后可离线重建。
 
@@ -14,11 +14,14 @@ name = "hr-manager"
 path = "src/main.rs"
 
 [dependencies]
-wry = "0.57"
-tao = "0.37"
-tray-icon = "0.25"
+tray-icon = "0.26.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# gpui 的 Windows 后端要在 Windows 宿主上用 SDK 的工具链构建；Linux 上只能
+# cargo check（release 构建会卡在着色器生成，见 README 构建段）。
+[target.'cfg(windows)'.dependencies]
+gpui-kit = "0.12.0"
 
 # 构建期把 PE 版本信息（资源管理器文件属性可见）嵌进 hr-manager.exe，
 # 版本号取自上面的 [package] version——与 common\version.h 是双副本，
@@ -28,4 +31,6 @@ serde_json = "1"
 winresource = "0.1"
 
 [profile.release]
+opt-level = "s"
+lto = true
 strip = true

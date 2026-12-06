@@ -23,7 +23,10 @@ fn main() {
     let numeric = (g(0) << 48) | (g(1) << 32) | (g(2) << 16);
 
     let mut res = winresource::WindowsResource::new();
-    res.set("FileDescription", "hr-manager - BLE heart rate manager (tray + panel)");
+    res.set(
+        "FileDescription",
+        "hr-manager - BLE heart rate manager (tray + panel)",
+    );
     res.set("ProductName", "HRMonitor");
     res.set("FileVersion", &v);
     res.set("ProductVersion", &v);

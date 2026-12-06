@@ -132,8 +132,16 @@ pub fn attach_console() {
         );
         // CreateFileW 失败返回的是 INVALID_HANDLE_VALUE（-1）不是 null；
         // 把它塞给 SetStdHandle 会让 println!/read_line 静默失败
-        let conout = if win::is_invalid(conout) { std::ptr::null_mut() } else { conout };
-        let conin = if win::is_invalid(conin) { std::ptr::null_mut() } else { conin };
+        let conout = if win::is_invalid(conout) {
+            std::ptr::null_mut()
+        } else {
+            conout
+        };
+        let conin = if win::is_invalid(conin) {
+            std::ptr::null_mut()
+        } else {
+            conin
+        };
         if !conout.is_null() {
             win::SetStdHandle(win::STD_OUTPUT_HANDLE, conout);
             win::SetStdHandle(win::STD_ERROR_HANDLE, conout);
@@ -200,11 +208,20 @@ fn cmd_show() -> i32 {
     println!(
         "配置文件: {}{}",
         path.display(),
-        if exists { "" } else { "（不存在，下面是默认值）" }
+        if exists {
+            ""
+        } else {
+            "（不存在，下面是默认值）"
+        }
     );
     println!();
     for f in FIELDS {
-        println!("  {:<13} {} = {}", f.key, desc_of(f.key), show_value(&cfg, f.key));
+        println!(
+            "  {:<13} {} = {}",
+            f.key,
+            desc_of(f.key),
+            show_value(&cfg, f.key)
+        );
     }
     0
 }
@@ -267,7 +284,13 @@ fn cmd_path() -> i32 {
     println!("配置文件 : {}", config::ini_path().display());
     println!("程序目录 : {}", config::exe_dir().display());
     println!("daemon   : {}", ctl::daemon_path().display());
-    println!("日志     : {}", config::exe_dir().join("log").join("hr-daemon.log").display());
+    println!(
+        "日志     : {}",
+        config::exe_dir()
+            .join("log")
+            .join("hr-daemon.log")
+            .display()
+    );
     0
 }
 
@@ -344,11 +367,21 @@ fn cmd_status() -> i32 {
                 let state = describe_status(&s, bpm >= 0);
                 println!(
                     "共享内存  : {}  状态={}（{} 秒前更新）",
-                    s.device.is_empty().then(|| "（无设备名）".to_string()).unwrap_or_else(|| s.device.clone()),
+                    s.device
+                        .is_empty()
+                        .then(|| "（无设备名）".to_string())
+                        .unwrap_or_else(|| s.device.clone()),
                     state,
                     age / 1000
                 );
-                println!("心率      : {}", if bpm >= 0 { format!("{} bpm", bpm) } else { "--".to_string() });
+                println!(
+                    "心率      : {}",
+                    if bpm >= 0 {
+                        format!("{} bpm", bpm)
+                    } else {
+                        "--".to_string()
+                    }
+                );
             }
             None => println!("共享内存  : 读不到（daemon 刚起还没写过，或版本不匹配）"),
         }

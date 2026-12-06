@@ -118,7 +118,14 @@ pub fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), String> {
 /// CREATE_NO_WINDOW：我们自己没有控制台时（GUI/托盘里点按钮），别给控制台
 /// 子进程（schtasks 之类）闪黑窗。
 pub fn run_and_wait(exe: &Path, args: &[String], timeout_ms: u32) -> Result<u32, String> {
-    let pi = spawn_raw(exe, &args.to_vec(), 0, win::CREATE_NO_WINDOW, 0, std::ptr::null_mut())?;
+    let pi = spawn_raw(
+        exe,
+        &args.to_vec(),
+        0,
+        win::CREATE_NO_WINDOW,
+        0,
+        std::ptr::null_mut(),
+    )?;
 
     let waited = unsafe { win::WaitForSingleObject(pi.h_process, timeout_ms) };
     let mut code: u32 = 0;
@@ -263,11 +270,18 @@ pub fn spawn_child(exe: &Path, args: &[String]) -> Result<Child, String> {
     };
     let ok = unsafe { win::CreatePipe(&mut read_end, &mut write_end, &sa, 0) };
     if ok == 0 {
-        return Err(format!("建管道失败（错误码 {}）", std::io::Error::last_os_error()));
+        return Err(format!(
+            "建管道失败（错误码 {}）",
+            std::io::Error::last_os_error()
+        ));
     }
     // 写端可继承，读端明确不可继承（否则读端句柄被子进程攥着，EOF 永远不来）
     unsafe {
-        win::SetHandleInformation(write_end, win::HANDLE_FLAG_INHERIT, win::HANDLE_FLAG_INHERIT);
+        win::SetHandleInformation(
+            write_end,
+            win::HANDLE_FLAG_INHERIT,
+            win::HANDLE_FLAG_INHERIT,
+        );
         win::SetHandleInformation(read_end, win::HANDLE_FLAG_INHERIT, 0);
     }
 
@@ -291,7 +305,12 @@ pub fn spawn_child(exe: &Path, args: &[String]) -> Result<Child, String> {
 
     let job = bind_job(pi.h_process);
     let stdout = unsafe { std::fs::File::from_raw_handle(read_end) };
-    Ok(Child { process: pi.h_process, thread: pi.h_thread, stdout: Some(stdout), job })
+    Ok(Child {
+        process: pi.h_process,
+        thread: pi.h_thread,
+        stdout: Some(stdout),
+        job,
+    })
 }
 
 use std::os::windows::io::FromRawHandle;

@@ -59,15 +59,51 @@ pub struct Field {
 /// 面板/CLI 里能改的所有项。顺序就是展示顺序。
 /// 第三方宿主目录不在这里：那归 plugins\*.json（src/integrations.rs）。
 pub const FIELDS: &[Field] = &[
-    Field { key: "demo",         desc: "模拟心率源",                 unit: "" },
-    Field { key: "address",      desc: "直连的手表 MAC，留空则不连接", unit: "" },
-    Field { key: "scan_timeout", desc: "每轮扫描最长",                 unit: "毫秒" },
-    Field { key: "backoff_min",  desc: "重连退避下限",                 unit: "秒" },
-    Field { key: "backoff_max",  desc: "重连退避上限",                 unit: "秒" },
-    Field { key: "timeout",      desc: "多久没数据就显示 --",          unit: "毫秒" },
-    Field { key: "refresh",      desc: "刷新/采样周期",                unit: "毫秒" },
-    Field { key: "log_kb",       desc: "日志文件上限",                 unit: "KB" },
-    Field { key: "debug",        desc: "日志打印每条心率，仅排查用",   unit: "" },
+    Field {
+        key: "demo",
+        desc: "模拟心率源",
+        unit: "",
+    },
+    Field {
+        key: "address",
+        desc: "直连的手表 MAC，留空则不连接",
+        unit: "",
+    },
+    Field {
+        key: "scan_timeout",
+        desc: "每轮扫描最长",
+        unit: "毫秒",
+    },
+    Field {
+        key: "backoff_min",
+        desc: "重连退避下限",
+        unit: "秒",
+    },
+    Field {
+        key: "backoff_max",
+        desc: "重连退避上限",
+        unit: "秒",
+    },
+    Field {
+        key: "timeout",
+        desc: "多久没数据就显示 --",
+        unit: "毫秒",
+    },
+    Field {
+        key: "refresh",
+        desc: "刷新/采样周期",
+        unit: "毫秒",
+    },
+    Field {
+        key: "log_kb",
+        desc: "日志文件上限",
+        unit: "KB",
+    },
+    Field {
+        key: "debug",
+        desc: "日志打印每条心率，仅排查用",
+        unit: "",
+    },
 ];
 
 impl Config {
@@ -211,7 +247,9 @@ fn gets(m: &BTreeMap<String, String>, k: &str, def: &str) -> String {
 fn getb(m: &BTreeMap<String, String>, k: &str, def: bool) -> bool {
     match m.get(k).map(|s| s.as_str()) {
         Some("1") | Some("true") | Some("True") | Some("TRUE") | Some("yes") | Some("on") => true,
-        Some("0") | Some("false") | Some("False") | Some("FALSE") | Some("no") | Some("off") => false,
+        Some("0") | Some("false") | Some("False") | Some("FALSE") | Some("no") | Some("off") => {
+            false
+        }
         _ => def,
     }
 }
@@ -252,11 +290,19 @@ impl Config {
 // ---------------------------------------------------------------- 取值校验
 
 fn yn(b: bool) -> String {
-    if b { "是".into() } else { "否".into() }
+    if b {
+        "是".into()
+    } else {
+        "否".into()
+    }
 }
 
 fn b01(b: bool) -> i32 {
-    if b { 1 } else { 0 }
+    if b {
+        1
+    } else {
+        0
+    }
 }
 
 fn parse_bool(s: &str) -> Result<bool, String> {
@@ -268,7 +314,8 @@ fn parse_bool(s: &str) -> Result<bool, String> {
 }
 
 fn parse_i32(s: &str, what: &str) -> Result<i32, String> {
-    s.parse::<i32>().map_err(|_| format!("{} 要是整数，当前是 {}", what, s))
+    s.parse::<i32>()
+        .map_err(|_| format!("{} 要是整数，当前是 {}", what, s))
 }
 
 fn range_i32(s: &str, what: &str, lo: i32, hi: i32) -> Result<i32, String> {
@@ -338,7 +385,7 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
     let mut units = Vec::with_capacity(bytes.len() / 2);
     let mut i = 0;
     while i < bytes.len() {
-        let pair = [bytes[i], bytes[i + 1]];   // 长度是偶数，所以 i+1 一定在界内
+        let pair = [bytes[i], bytes[i + 1]]; // 长度是偶数，所以 i+1 一定在界内
         units.push(if little_endian {
             u16::from_le_bytes(pair)
         } else {
@@ -382,10 +429,7 @@ pub fn write_ini(path: &Path, body: &str) -> Result<(), String> {
     bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     bytes.extend_from_slice(body.as_bytes());
 
-    let tmp = sibling(
-        path,
-        &format!(".tmp.{}.{}", std::process::id(), seq),
-    );
+    let tmp = sibling(path, &format!(".tmp.{}.{}", std::process::id(), seq));
     let result = write_tmp_then_replace(path, &tmp, &bytes);
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -402,9 +446,11 @@ fn write_tmp_then_replace(path: &Path, tmp: &Path, bytes: &[u8]) -> Result<(), S
         .create_new(true)
         .open(tmp)
         .map_err(|e| format!("创建临时文件 {} 失败：{}", tmp.display(), e))?;
-    f.write_all(bytes).map_err(|e| format!("写 {} 失败：{}", tmp.display(), e))?;
+    f.write_all(bytes)
+        .map_err(|e| format!("写 {} 失败：{}", tmp.display(), e))?;
     // 落盘再替换：否则断电时 rename 可能先于数据到盘，留下空文件/半份
-    f.sync_all().map_err(|e| format!("刷盘 {} 失败：{}", tmp.display(), e))?;
+    f.sync_all()
+        .map_err(|e| format!("刷盘 {} 失败：{}", tmp.display(), e))?;
     drop(f);
 
     if path.exists() {
@@ -422,7 +468,11 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let from_w = win::wide(&from.to_string_lossy());
     let to_w = win::wide(&to.to_string_lossy());
     let ok = unsafe {
-        win::MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), win::MOVEFILE_REPLACE_EXISTING)
+        win::MoveFileExW(
+            from_w.as_ptr(),
+            to_w.as_ptr(),
+            win::MOVEFILE_REPLACE_EXISTING,
+        )
     };
     if ok == 0 {
         return Err(std::io::Error::last_os_error());
@@ -455,7 +505,8 @@ fn exe_dir_uncached() -> Option<PathBuf> {
     let mut cap = 512usize;
     loop {
         let mut buf = vec![0u16; cap];
-        let n = unsafe { win::GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), cap as u32) };
+        let n =
+            unsafe { win::GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), cap as u32) };
         if n == 0 {
             return None;
         }
@@ -512,7 +563,8 @@ mod tests {
         let _guard = ini_lock();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let path = std::env::temp_dir().join(format!("hrsm_lock_test_{}.ini", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("hrsm_lock_test_{}.ini", std::process::id()));
             let r = save(&Config::default(), &path);
             let _ = std::fs::remove_file(&path);
             let _ = tx.send(r);

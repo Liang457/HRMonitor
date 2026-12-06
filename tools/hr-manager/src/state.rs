@@ -1,31 +1,43 @@
-// src/state.rs —— GUI 各线程共享的核心状态。
+// src/state.rs —— 界面各线程共享的核心状态。
 //
-// 主线程（事件循环）拥有面板和托盘；扫描线程、状态轮询线程、daemon 操作线程
-// 通过 Core 通信：结果一律 proxy.send_event(UserEvent::Eval(js)) 送回主线程，
-// 由主线程 evaluate_script 注入面板（WebView 只能在主线程碰）。
-use crate::scan_job::CancelSlot;
+// 后台线程只持有 `Arc<Core>` 和一条 `Sender<UserEvent>`。界面线程（gpui 事件循环）
+// 从通道取事件；窗口与控件只能在界面线程碰，所以托盘回调与后台线程都只投递事件。
+use crate::scan_job::{CancelSlot, ScanEvent};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use tao::event_loop::EventLoopProxy;
 
 pub enum UserEvent {
-    /// 面板打开时执行一段 JS（payload 已序列化成 JSON）
-    Eval(String),
-    /// 托盘/第二个实例请求打开面板
+    /// 面板打开时每秒一次：让面板重新读状态
+    Refresh,
+    /// 面板打开时弹一条 toast
+    Toast(String),
+    /// 托盘 / 第二个实例请求打开面板
     OpenPanel,
-    /// 托盘菜单"重启采集"
+    /// 托盘「重启采集」
     RestartDaemon,
-    /// 托盘菜单"开机自启"勾选切换
+    /// 托盘「开机自启」勾选切换
     ToggleAutostart,
-    /// 托盘菜单"退出"
+    /// 托盘「退出」
     Quit,
+    /// 扫描事件流（原 window.__hr.scanEvent / probeEvent 的等价物）
+    Scan(ScanEvent),
+    /// 扫描线程终态
+    ScanFinished(ScanReport),
+}
+
+pub struct ScanReport {
+    pub cancelled: bool,
+    pub count: usize,
+    pub error: Option<String>,
 }
 
 pub struct Core {
-    pub proxy: EventLoopProxy<UserEvent>,
-    /// 面板当前开没开（状态轮询线程据此决定要不要推数据）
+    /// 向界面事件循环投递事件的通道。
+    pub tx: Sender<UserEvent>,
+    /// 面板当前开没开（状态轮询线程据此决定要不要推刷新）
     pub panel_open: AtomicBool,
-    /// display.timeout_ms 的缓存（get_config 时刷新），状态轮询算 effective bpm 用
+    /// display.timeout_ms 的缓存（读配置时刷新），面板算 effective bpm 用
     pub timeout_ms: AtomicU32,
     /// 扫描线程正在跑
     pub scan_running: AtomicBool,
@@ -51,9 +63,9 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(proxy: EventLoopProxy<UserEvent>) -> Arc<Core> {
+    pub fn new(tx: Sender<UserEvent>) -> Arc<Core> {
         Arc::new(Core {
-            proxy,
+            tx,
             panel_open: AtomicBool::new(false),
             timeout_ms: AtomicU32::new(15_000),
             scan_running: AtomicBool::new(false),
@@ -66,19 +78,18 @@ impl Core {
         })
     }
 
-    pub fn eval(&self, js: String) {
-        let _ = self.proxy.send_event(UserEvent::Eval(js));
+    /// 请求面板重新读状态。面板未打开时直接丢弃，避免无谓唤醒界面线程。
+    pub fn refresh(&self) {
+        if self.panel_open.load(Ordering::SeqCst) {
+            let _ = self.tx.send(UserEvent::Refresh);
+        }
     }
 
-    /// 回应一次 IPC 调用（id 配对；前端用 Promise resolve）
-    pub fn reply(&self, id: u64, payload: serde_json::Value) {
-        let msg = serde_json::json!({ "id": id, "payload": payload });
-        self.eval(format!("window.__hr.recv({});", msg));
-    }
-
+    /// 在面板上弹出一条 toast。面板未打开时直接丢弃。
     pub fn toast(&self, msg: &str) {
-        let s = serde_json::json!(msg);
-        self.eval(format!("window.__hr.toast({});", s));
+        if self.panel_open.load(Ordering::SeqCst) {
+            let _ = self.tx.send(UserEvent::Toast(msg.to_string()));
+        }
     }
 
     pub fn set_panel_open(&self, open: bool) {

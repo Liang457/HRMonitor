@@ -1,84 +1,110 @@
 // src/tray.rs —— 托盘图标 + 菜单。
 //
-// 托盘是 manager 常驻的全部可见物（面板关掉时它还在）。图标是代码现画的
-// 红心，不往仓库塞资源文件。菜单/图标事件走全局通道，gui.rs 周期轮询，
-// 转成 UserEvent 交给事件循环处理。
+// 托盘是 manager 常驻的全部可见物（面板关掉时它还在）。图标是代码现画的红心，
+// 不往仓库塞资源文件。tray-icon 的事件回调要求 `Send + 'static`，而 gpui 的
+// 界面上下文不是 `Send`，所以回调只把 `UserEvent` 塞进通道，由界面事件循环
+// 取出后更新面板或执行动作。
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
+
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
 use crate::autostart;
 use crate::state::UserEvent;
-
-pub struct Tray {
-    _icon: tray_icon::TrayIcon,
-    autostart_item: tray_icon::menu::CheckMenuItem,
-}
 
 pub const ID_OPEN: &str = "open";
 pub const ID_RESTART: &str = "restart";
 pub const ID_AUTOSTART: &str = "autostart";
 pub const ID_QUIT: &str = "quit";
 
+/// 托盘句柄。`_icon` 必须与 `Tray` 同寿命：句柄一旦释放，图标随即消失。
+pub struct Tray {
+    _icon: TrayIcon,
+    autostart: Mutex<bool>,
+}
+
+/// 创建托盘图标与初始菜单。菜单与图标的回调把事件写入 `tx`。
+pub fn build(tx: Sender<UserEvent>) -> Result<Tray, String> {
+    let enabled = autostart::get().is_some();
+    let menu = build_menu(enabled);
+    let icon = TrayIconBuilder::new()
+        .with_tooltip(concat!(
+            "BLE 心率 —— hr-manager v",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .with_icon(heart_icon()?)
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .build()
+        .map_err(|e| format!("创建托盘失败：{}", e))?;
+
+    let tx_menu = tx.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let id = event.id().0.clone();
+        if let Some(ue) = menu_event(&id) {
+            let _ = tx_menu.send(ue);
+        }
+    }));
+    let tx_icon = tx;
+    tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
+        use tray_icon::{MouseButton, MouseButtonState};
+        if let tray_icon::TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = tx_icon.send(UserEvent::OpenPanel);
+        }
+    }));
+
+    Ok(Tray {
+        _icon: icon,
+        autostart: Mutex::new(enabled),
+    })
+}
+
+fn build_menu(autostart: bool) -> Menu {
+    let menu = Menu::new();
+    let _ = menu.append(&MenuItem::with_id(ID_OPEN, "打开面板", true, None));
+    let _ = menu.append(&MenuItem::with_id(ID_RESTART, "重启采集", true, None));
+    let _ = menu.append(&CheckMenuItem::with_id(
+        ID_AUTOSTART,
+        "开机自启",
+        true,
+        autostart,
+        None,
+    ));
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::with_id(ID_QUIT, "退出", true, None));
+    menu
+}
+
 impl Tray {
-    pub fn build() -> Result<Tray, String> {
-        let menu = tray_icon::menu::Menu::new();
-        let _ = menu.append(&tray_icon::menu::MenuItem::with_id(ID_OPEN, "打开面板", true, None));
-        let _ = menu.append(&tray_icon::menu::MenuItem::with_id(ID_RESTART, "重启采集", true, None));
-        let autostart_item = tray_icon::menu::CheckMenuItem::with_id(
-            ID_AUTOSTART,
-            "开机自启",
-            true,
-            autostart::get().is_some(),
-            None,
-        );
-        let _ = menu.append(&autostart_item);
-        let _ = menu.append(&tray_icon::menu::PredefinedMenuItem::separator());
-        let _ = menu.append(&tray_icon::menu::MenuItem::with_id(ID_QUIT, "退出", true, None));
-
-        let icon = tray_icon::TrayIconBuilder::new()
-            .with_tooltip(concat!("BLE 心率 —— hr-manager v", env!("CARGO_PKG_VERSION")))
-            .with_icon(heart_icon()?)
-            .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
-            .build()
-            .map_err(|e| format!("创建托盘失败：{}", e))?;
-
-        Ok(Tray { _icon: icon, autostart_item })
-    }
-
-    /// 轮询菜单/图标事件（gui.rs 周期调用），转成用户事件。
-    pub fn poll(&self) -> Vec<UserEvent> {
-        use tray_icon::TrayIconEvent;
-        let mut events = Vec::new();
-
-        while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-            match ev.id().0.as_str() {
-                ID_OPEN => events.push(UserEvent::OpenPanel),
-                ID_RESTART => events.push(UserEvent::RestartDaemon),
-                ID_AUTOSTART => events.push(UserEvent::ToggleAutostart),
-                ID_QUIT => events.push(UserEvent::Quit),
-                _ => {}
-            }
+    /// 同步「开机自启」勾选状态。特征值没变时不重建菜单，避免菜单闪烁。
+    pub fn sync_autostart(&self, enabled: bool) {
+        let mut last = self.autostart.lock().unwrap();
+        if *last != enabled {
+            *last = enabled;
+            self._icon.set_menu(Some(Box::new(build_menu(enabled))));
         }
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            // 左键单击（松开）= 打开面板；右键留给菜单
-            if let TrayIconEvent::Click {
-                button: tray_icon::MouseButton::Left,
-                button_state: tray_icon::MouseButtonState::Up,
-                ..
-            } = ev
-            {
-                events.push(UserEvent::OpenPanel);
-            }
-        }
-        events
-    }
-
-    /// 同步"开机自启"勾选状态（toggle 之后调用）
-    pub fn set_autostart_checked(&self, checked: bool) {
-        self.autostart_item.set_checked(checked);
     }
 }
 
+/// 把菜单项 ID 翻译成用户事件。
+fn menu_event(id: &str) -> Option<UserEvent> {
+    Some(match id {
+        ID_OPEN => UserEvent::OpenPanel,
+        ID_RESTART => UserEvent::RestartDaemon,
+        ID_AUTOSTART => UserEvent::ToggleAutostart,
+        ID_QUIT => UserEvent::Quit,
+        _ => return None,
+    })
+}
+
 /// 用代码画一颗 32×32 红心当托盘图标。
-fn heart_icon() -> Result<tray_icon::Icon, String> {
+fn heart_icon() -> Result<Icon, String> {
     const S: usize = 32;
     let mut rgba = vec![0u8; S * S * 4];
     for y in 0..S {
@@ -96,5 +122,5 @@ fn heart_icon() -> Result<tray_icon::Icon, String> {
             }
         }
     }
-    tray_icon::Icon::from_rgba(rgba, S as u32, S as u32).map_err(|e| format!("生成图标失败：{}", e))
+    Icon::from_rgba(rgba, S as u32, S as u32).map_err(|e| format!("生成图标失败：{}", e))
 }

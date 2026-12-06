@@ -14,8 +14,15 @@ pub fn get() -> Option<String> {
     let sub = win::wide(RUN_KEY);
     let name = win::wide(VALUE_NAME);
     let mut hkey: win::Hkey = std::ptr::null_mut();
-    let opened =
-        unsafe { win::RegOpenKeyExW(win::HKEY_CURRENT_USER, sub.as_ptr(), 0, win::KEY_READ, &mut hkey) };
+    let opened = unsafe {
+        win::RegOpenKeyExW(
+            win::HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            win::KEY_READ,
+            &mut hkey,
+        )
+    };
     if opened != 0 {
         return None;
     }
@@ -23,7 +30,14 @@ pub fn get() -> Option<String> {
     let mut buf = [0u8; 1024];
     let mut len = buf.len() as u32;
     let ok = unsafe {
-        win::RegQueryValueExW(hkey, name.as_ptr(), std::ptr::null_mut(), &mut typ, buf.as_mut_ptr(), &mut len)
+        win::RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            buf.as_mut_ptr(),
+            &mut len,
+        )
     };
     unsafe { win::RegCloseKey(hkey) };
     if ok != 0 || (typ != win::REG_SZ && typ != win::REG_EXPAND_SZ) {
@@ -54,7 +68,13 @@ pub fn enable() -> Result<(), String> {
     let name = win::wide(VALUE_NAME);
     let mut hkey: win::Hkey = std::ptr::null_mut();
     let opened = unsafe {
-        win::RegOpenKeyExW(win::HKEY_CURRENT_USER, sub.as_ptr(), 0, win::KEY_WRITE, &mut hkey)
+        win::RegOpenKeyExW(
+            win::HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            win::KEY_WRITE,
+            &mut hkey,
+        )
     };
     if opened != 0 {
         return Err(format!("打不开注册表 Run 键（错误码 {}）", opened));
@@ -82,7 +102,13 @@ pub fn disable() -> Result<(), String> {
     let name = win::wide(VALUE_NAME);
     let mut hkey: win::Hkey = std::ptr::null_mut();
     let opened = unsafe {
-        win::RegOpenKeyExW(win::HKEY_CURRENT_USER, sub.as_ptr(), 0, win::KEY_WRITE, &mut hkey)
+        win::RegOpenKeyExW(
+            win::HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            win::KEY_WRITE,
+            &mut hkey,
+        )
     };
     if opened != 0 {
         return Ok(()); // Run 键都在 = 从没开过自启
@@ -103,7 +129,11 @@ pub fn old_task_exists() -> bool {
     matches!(
         proc::run_and_wait(
             &schtasks,
-            &["/query".to_string(), "/tn".to_string(), "HuaweiHRDaemon".to_string()],
+            &[
+                "/query".to_string(),
+                "/tn".to_string(),
+                "HuaweiHRDaemon".to_string()
+            ],
             15_000,
         ),
         Ok(0)

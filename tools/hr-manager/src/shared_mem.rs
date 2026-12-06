@@ -27,9 +27,9 @@ const OFF_NAME: usize = 28;
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    pub bpm: i32,      // 原始值，-1 = 无效
-    pub tick_ms: u64,  // 采样时刻（GetTickCount64 时基）
-    pub status: u32,   // HRS_*
+    pub bpm: i32,     // 原始值，-1 = 无效
+    pub tick_ms: u64, // 采样时刻（GetTickCount64 时基）
+    pub status: u32,  // HRS_*
     pub device: String,
 }
 
@@ -61,7 +61,10 @@ unsafe impl Send for Reader {}
 
 impl Reader {
     pub fn new() -> Reader {
-        Reader { map: std::ptr::null_mut(), view: std::ptr::null() }
+        Reader {
+            map: std::ptr::null_mut(),
+            view: std::ptr::null(),
+        }
     }
 
     fn ensure_open(&mut self) -> bool {
@@ -105,10 +108,18 @@ impl Reader {
             b[OFF_STATUS + 3],
         ]);
         let name_bytes = &b[OFF_NAME..SM_SIZE];
-        let name_len = name_bytes.iter().position(|&c| c == 0).unwrap_or(name_bytes.len());
+        let name_len = name_bytes
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(name_bytes.len());
         let device = String::from_utf8_lossy(&name_bytes[..name_len]).into_owned();
 
-        Some(Snapshot { bpm, tick_ms, status, device })
+        Some(Snapshot {
+            bpm,
+            tick_ms,
+            status,
+            device,
+        })
     }
 }
 

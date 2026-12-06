@@ -49,7 +49,11 @@ pub fn list() -> Vec<ListItem> {
     };
     let mut names: Vec<String> = rd
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().map_or(false, |x| x.eq_ignore_ascii_case("json")))
+        .filter(|e| {
+            e.path()
+                .extension()
+                .map_or(false, |x| x.eq_ignore_ascii_case("json"))
+        })
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort();
@@ -75,20 +79,7 @@ pub fn list() -> Vec<ListItem> {
         .collect()
 }
 
-/// 面板序列化。字段名与 index.html 接入区渲染一一对应。
-pub fn integration_json(it: &Integration, dll_present: bool) -> Value {
-    serde_json::json!({
-        "file": it.file,
-        "name": it.name,
-        "dll": it.dll,
-        "steps": it.steps,
-        "note": it.note,
-        "dir": it.dir,
-        "dllPresent": dll_present,
-    })
-}
-
-/// 读一个插件的 json。file 必须是纯文件名——它来自 WebView，带路径分隔符
+/// 读一个插件的 json。file 必须是纯文件名——它来自面板，带路径分隔符
 /// 或 .. 的一律拒绝，不给面板的输入留目录穿越的口子。
 pub fn load_one(file: &str) -> Result<Integration, String> {
     check_file_name(file)?;
@@ -101,8 +92,8 @@ pub fn load_one(file: &str) -> Result<Integration, String> {
 fn parse_integration(file: &str, text: &str) -> Result<Integration, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text); // 记事本可能存出 BOM
 
-    let v: Value = serde_json::from_str(text)
-        .map_err(|e| format!("{} 不是合法的 JSON：{}", file, e))?;
+    let v: Value =
+        serde_json::from_str(text).map_err(|e| format!("{} 不是合法的 JSON：{}", file, e))?;
     let get_str = |key: &str| -> Result<String, String> {
         v.get(key)
             .and_then(|x| x.as_str())
@@ -132,7 +123,12 @@ fn parse_integration(file: &str, text: &str) -> Result<Integration, String> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string(),
-        dir: v.get("dir").and_then(|x| x.as_str()).unwrap_or("").trim().to_string(),
+        dir: v
+            .get("dir")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
     })
 }
 
@@ -159,8 +155,7 @@ pub fn set_dir(file: &str, dir: &str) -> Result<(), String> {
         return Err("目录太长".into());
     }
     let path = plugins_dir().join(file);
-    let text =
-        std::fs::read_to_string(&path).map_err(|e| format!("读不了 {}：{}", file, e))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("读不了 {}：{}", file, e))?;
     let mut v: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text))
         .map_err(|e| format!("{} 不是合法的 JSON：{}", file, e))?;
     if let Some(obj) = v.as_object_mut() {
@@ -168,7 +163,8 @@ pub fn set_dir(file: &str, dir: &str) -> Result<(), String> {
     } else {
         return Err(format!("{} 的顶层不是对象", file));
     }
-    let out = serde_json::to_string_pretty(&v).map_err(|e| format!("序列化 {} 失败：{}", file, e))?;
+    let out =
+        serde_json::to_string_pretty(&v).map_err(|e| format!("序列化 {} 失败：{}", file, e))?;
     std::fs::write(&path, out).map_err(|e| format!("写 {} 失败：{}", file, e))
 }
 
@@ -241,7 +237,14 @@ mod tests {
     /// 面板回传的 file 是攻击面：路径分隔符、盘符、.. 一律拒绝。
     #[test]
     fn rejects_bad_file_names() {
-        for bad in ["", "..\\x.json", "../x.json", "C:x.json", "a/b.json", "a\\b.json"] {
+        for bad in [
+            "",
+            "..\\x.json",
+            "../x.json",
+            "C:x.json",
+            "a/b.json",
+            "a\\b.json",
+        ] {
             assert!(check_file_name(bad).is_err(), "应拒绝：{:?}", bad);
         }
         assert!(check_file_name("ok.json").is_ok());
@@ -250,8 +253,11 @@ mod tests {
     /// 解析必须宽容：缺 steps/note/dir 用默认，坏 JSON 报带文件名的错。
     #[test]
     fn parse_is_lenient() {
-        let it = parse_integration("t.json", r#"{"name":"N","dll":"d.dll","host_exe":"h.exe","plugin_subdir":"p"}"#)
-            .unwrap();
+        let it = parse_integration(
+            "t.json",
+            r#"{"name":"N","dll":"d.dll","host_exe":"h.exe","plugin_subdir":"p"}"#,
+        )
+        .unwrap();
         assert_eq!(it.steps.len(), 0);
         assert_eq!(it.note, "");
         assert_eq!(it.dir, "");

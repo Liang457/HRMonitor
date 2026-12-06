@@ -1,6 +1,6 @@
 // src/win.rs —— Windows API 的 extern "system" 手写声明。
 //
-// 原则：能少依赖就少依赖。GUI 栈（wry/tao/tray-icon）
+// 原则：能少依赖就少依赖。GUI 栈（gpui-kit/tray-icon）
 // 自带它们需要的 windows-* 绑定，我们自己的业务代码只手写这几个声明，
 // 不直接依赖 windows crate。
 #![allow(non_snake_case)]
@@ -259,7 +259,13 @@ extern "system" {
 
 #[link(name = "advapi32")]
 extern "system" {
-    pub fn RegOpenKeyExW(key: Hkey, sub_key: *const u16, options: u32, access: u32, result: *mut Hkey) -> i32;
+    pub fn RegOpenKeyExW(
+        key: Hkey,
+        sub_key: *const u16,
+        options: u32,
+        access: u32,
+        result: *mut Hkey,
+    ) -> i32;
     pub fn RegQueryValueExW(
         key: Hkey,
         value_name: *const u16,
@@ -306,4 +312,25 @@ pub fn is_invalid(h: Handle) -> bool {
 /// Rust 字符串 → NUL 结尾的 UTF-16
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 把面板窗口的标题栏切成深色。
+///
+/// 面板整体是暗色主题，系统默认的浅色标题栏很突兀。按窗口标题找自己的窗口，
+/// 用进程号复核一次，避免误伤别的进程里的同名窗口；旧系统不认这个属性时
+/// DwmSetWindowAttribute 返回错误码，忽略即可。
+pub fn dark_titlebar(title: &str) {
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(title).as_ptr()) };
+    if hwnd.is_null() {
+        return;
+    }
+    let mut pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid != std::process::id() {
+        return;
+    }
+    let on: i32 = 1;
+    unsafe {
+        DwmSetWindowAttribute(hwnd, 20, &on as *const i32 as *const c_void, 4);
+    }
 }

@@ -1,40 +1,68 @@
-// src/gui.rs —— GUI 主循环：托盘 + 按需面板 + 各后台线程。
+// src/gui.rs —— gpui 入口：单实例、托盘、原生面板与各后台线程。
 //
-// 线程模型：
-//   主线程    tao 事件循环。唯一能碰窗口/WebView 的地方；所有回推都经
-//             UserEvent::Eval 在这里执行 evaluate_script。
-//   状态轮询  1 秒一次无条件探活 + 读共享内存；面板开着才推数据。探活还兼
-//             职跳变检测：daemon 意外消失（非扫描/非主动操作）只 toast 提示，
-//             新政策下 manager 不自动把 daemon 拉起来。
-//   单实例    第二个实例 SetEvent 通知后退出；监视线程收到事件 → 打开面板。
-//   慢操作    重启 daemon / 扫描 / 启动 daemon 各自起临时线程，结果经 proxy 回主线程。
-// 托盘菜单事件也统一转成 UserEvent（经 proxy），所有处理集中在一处。
+// # 线程模型
+//   * 界面线程：gpui 事件循环，唯一能碰窗口与控件的线程。托盘回调与后台线程
+//     只往 std 的 mpsc 通道里投递 [`UserEvent`]，界面侧每 100 ms 取一次。
+//   * 状态轮询：1 秒一次无条件探活 + 跳变检测；面板开着才请求刷新。面板自己
+//     去读共享内存，不再推 JSON。
+//   * 单实例监听：阻塞等命名事件，第二个实例发来信号时请求打开面板。
+//   * 慢操作：重启 daemon / 扫描 / 启动 daemon 各自起临时线程，结果经通道回主线程。
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+
 use crate::autostart;
 use crate::daemon_ctl as ctl;
 use crate::names;
-use crate::panel;
-use crate::shared_mem;
+use crate::scan_job;
 use crate::state::{Core, UserEvent};
+use crate::tray;
+use crate::ui;
+use crate::ui::actions::{self, DaemonAction};
 use crate::win;
-use serde_json::json;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 
+const UI_TICK_MS: u64 = 100;
+/// 面板窗口标题。同时用于「找自己的窗口切深色标题栏」。
+const PANEL_TITLE: &str = "BLE 心率";
+
+/// 面板窗口与其实体。关闭窗口即整体释放。
+struct PanelSlot {
+    entity: Option<Entity<ui::Panel>>,
+    window: Option<AnyWindowHandle>,
+}
+
+impl Default for PanelSlot {
+    fn default() -> Self {
+        Self {
+            entity: None,
+            window: None,
+        }
+    }
+}
+
+type PanelSlotRef = Rc<RefCell<PanelSlot>>;
+type TraySlot = Rc<RefCell<Option<tray::Tray>>>;
+
+/// 启动程序并进入 gpui 事件循环。
 pub fn run(minimized: bool) -> i32 {
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
-
-    // ---- 单实例。已有实例在跑：把"打开面板"的信号发过去，本次退出。
-    // 互斥体句柄故意握到进程退出——它就是"我还在跑"的凭证。
+    // ---- 单实例。已有实例在跑：把「打开面板」的信号发过去，本次退出。
+    // 互斥体句柄故意握到进程退出——它就是「我还在跑」的凭证。
     let self_mutex = unsafe {
-        win::CreateMutexW(std::ptr::null_mut(), 1, win::wide(names::MANAGER_MUTEX).as_ptr())
+        win::CreateMutexW(
+            std::ptr::null_mut(),
+            1,
+            win::wide(names::MANAGER_MUTEX).as_ptr(),
+        )
     };
     if self_mutex.is_null() {
-        // 创建失败 = 没有单实例保护，两个实例会互相干扰，宁可不起
-        eprintln!("创建单实例互斥体失败（错误码 {}）", unsafe { win::GetLastError() });
+        eprintln!("创建单实例互斥体失败（错误码 {}）", unsafe {
+            win::GetLastError()
+        });
         return 1;
     }
     if unsafe { win::GetLastError() } == win::ERROR_ALREADY_EXISTS {
@@ -61,186 +89,215 @@ pub fn run(minimized: bool) -> i32 {
         return 0;
     }
 
-    let core = Core::new(proxy.clone());
+    let (tx, rx) = channel::<UserEvent>();
+    let core = Core::new(tx.clone());
 
     // 上次在扫描中死掉的话，daemon 还停着：看到恢复标记就把它拉回来。
-    crate::scan_job::restore_pending();
+    scan_job::restore_pending();
 
-    // 开机兜底（2026-11-15 定稿）：开机自启只拉起 manager 本身，daemon 靠这里带
-    // 起来，登录后无需开面板点开关。语义边界：兜底只在 manager 启动时做一次；
-    // daemon 运行中被异常关闭（见 spawn_status_thread 的跳变检测）只 toast 提示、
-    // 不再自动重启。daemon 那头反过来默认监视 manager，探测不到就宽限几秒自行
-    // 退出，两进程谁都不留孤儿。ctl::start 最长等 8 秒，丢后台线程别卡主循环。
+    // 开机兜底：开机自启只拉起 manager 本身，daemon 靠这里带起来。
+    // 兜底只在 manager 启动时做一次；daemon 运行中被异常关闭只 toast 提示，
+    // 不再自动重启。ctl::start 最长等 8 秒，丢后台线程别卡主循环。
     {
         let core2 = core.clone();
         std::thread::spawn(move || {
             if !ctl::running() {
                 if let Err(e) = ctl::start() {
-                    // 面板没开时 toast 落不到界面上，状态卡会显示"未运行"，够定位
                     core2.toast(&e);
                 }
             }
         });
     }
 
-    // ---- 托盘。起不来就退化成"纯面板"模式：面板一关即退出。
-    let tray = match crate::tray::Tray::build() {
-        Ok(t) => Some(t),
-        Err(e) => {
-            eprintln!("{}（继续运行，但托盘不可用）", e);
-            None
-        }
-    };
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        // 托盘应用：关掉面板窗口后进程必须继续驻留。
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            ui::apply_theme(cx);
 
-    // ---- 后台线程
-    spawn_status_thread(core.clone());
-    spawn_open_event_thread(core.clone());
-    spawn_old_task_probe(core.clone());
-
-    // 面板统一在事件循环里创建（窗口目标只在循环闭包里拿得到）。
-    // 启动时不是 --minimized 就开面板；托盘不可用时无论如何都开，
-    // 否则这个进程没有任何交互入口。
-    let open_on_start = !minimized || tray.is_none();
-    let mut panel: Option<panel::Panel> = None;
-
-    let mut next_tick = Instant::now();
-    event_loop.run(move |event, target, control_flow| {
-        match event {
-            // 循环一转起来就把启动面板开掉（窗口目标只在闭包里拿得到）
-            Event::NewEvents(StartCause::Init) => {
-                if open_on_start {
-                    open_or_focus(&core, target, &mut panel);
-                }
+            // 托盘。创建失败不致命：退化为「纯面板」模式，面板关闭即退出。
+            let tray_slot: TraySlot = Rc::new(RefCell::new(None));
+            match tray::build(tx.clone()) {
+                Ok(t) => *tray_slot.borrow_mut() = Some(t),
+                Err(e) => eprintln!("{}（继续运行，但托盘不可用）", e),
             }
 
-            // 周期心跳：轮询托盘菜单事件 + 维持 200ms 醒一次的节奏
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                if let Some(t) = &tray {
-                    for ue in t.poll() {
-                        let _ = proxy.send_event(ue);
-                    }
-                }
-                next_tick = Instant::now() + Duration::from_millis(200);
+            let slot: PanelSlotRef = Rc::new(RefCell::new(PanelSlot::default()));
+            let open_on_start = !minimized || tray_slot.borrow().is_none();
+            if open_on_start {
+                open_panel(cx, &core, &slot);
             }
 
-            // 所有用户事件（托盘菜单 / 单实例信号 / 各线程回推）集中在这里处理
-            Event::UserEvent(ue) => match ue {
-                UserEvent::Eval(js) => {
-                    if let Some(p) = &panel {
-                        p.eval(&js);
-                    }
-                }
-                UserEvent::OpenPanel => open_or_focus(&core, target, &mut panel),
-                UserEvent::RestartDaemon => {
-                    let core2 = core.clone();
-                    std::thread::spawn(move || {
-                        // 主动重启：立"过渡中"标志，重启的停顿不许被状态轮询
-                        // 当成 daemon 异常退出报了警（托盘菜单/面板一样处理）
-                        core2.daemon_stop_expected.store(true, Ordering::SeqCst);
-                        let r = match ctl::restart() {
-                            Ok(m) => {
-                                if ctl::running() {
-                                    core2.daemon_stop_expected.store(false, Ordering::SeqCst);
-                                }
-                                Ok(m)
-                            }
-                            Err(e) => Err(e),
-                        };
-                        match r {
-                            Ok(m) => core2.toast(&m),
-                            Err(e) => core2.toast(&e),
-                        }
-                    });
-                }
-                UserEvent::ToggleAutostart => {
-                    let enabled = autostart::get().is_some();
-                    let r = if enabled { autostart::disable() } else { autostart::enable() };
-                    match r {
-                        Ok(()) => {
-                            if let Some(t) = &tray {
-                                t.set_autostart_checked(!enabled);
-                            }
-                            core.toast(if enabled {
-                                "已关闭开机自启"
-                            } else {
-                                "已开启开机自启，登录后只在托盘运行"
-                            });
-                        }
-                        Err(e) => core.toast(&e),
-                    }
-                }
-                UserEvent::Quit => {
-                    *control_flow = ControlFlow::Exit;
-                }
-            },
+            spawn_status_thread(core.clone());
+            spawn_open_event_thread(core.clone());
+            spawn_old_task_probe(core.clone());
 
-            Event::WindowEvent { window_id, event, .. } => {
-                if let Some(p) = &panel {
-                    if window_id == p.window.id() {
+            // 关闭窗口：清除面板句柄，跑扫描善后。无托盘时最后一个窗口关掉就退出。
+            {
+                let slot = slot.clone();
+                let tray_slot = tray_slot.clone();
+                let core = core.clone();
+                cx.on_window_closed(move |cx, window_id| {
+                    let mut current = slot.borrow_mut();
+                    if current.window.map(|w| w.window_id()) == Some(window_id) {
+                        current.entity = None;
+                        current.window = None;
+                        core.set_panel_open(false);
+                        close_panel_cleanup(&core);
+                        if tray_slot.borrow().is_none() && cx.windows().is_empty() {
+                            cx.quit();
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            // 退出时确保扫描子进程和探测子进程被杀（幂等）。
+            {
+                let core = core.clone();
+                cx.on_app_quit(move |_| {
+                    scan_job::cancel_scan(&core);
+                    async {}
+                })
+                .detach();
+            }
+
+            let loop_core = core.clone();
+            let loop_slot = slot.clone();
+            let loop_tray = tray_slot.clone();
+            let rx: Receiver<UserEvent> = rx;
+            let mut last_slow = Instant::now();
+            cx.spawn(async move |cx: &mut AsyncApp| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(UI_TICK_MS))
+                    .await;
+
+                let events: Vec<UserEvent> = rx.try_iter().collect();
+                let due_slow = last_slow.elapsed() >= Duration::from_secs(1);
+                if due_slow {
+                    last_slow = Instant::now();
+                }
+                cx.update(|app| {
+                    for event in events {
                         match event {
-                            WindowEvent::CloseRequested => {
-                                close_panel(&core, &mut panel);
-                                // 托盘没有而面板关了 = 交互全没了，直接退
-                                if tray.is_none() {
-                                    *control_flow = ControlFlow::Exit;
+                            UserEvent::Refresh => refresh_panel(app, &loop_slot),
+                            UserEvent::Toast(message) => {
+                                push_toast(app, &loop_slot, &message);
+                            }
+                            UserEvent::OpenPanel => {
+                                open_panel(app, &loop_core, &loop_slot);
+                            }
+                            UserEvent::RestartDaemon => {
+                                actions::spawn_daemon(&loop_core, DaemonAction::Restart);
+                            }
+                            UserEvent::ToggleAutostart => {
+                                toggle_autostart(&loop_core, &loop_tray);
+                            }
+                            UserEvent::Quit => quit(app, &loop_core),
+                            UserEvent::Scan(ev) => {
+                                if let Some(entity) = panel_entity(&loop_slot) {
+                                    entity.update(app, |panel, cx| {
+                                        panel.on_scan_event(ev, cx);
+                                    });
                                 }
                             }
-                            _ => {}
+                            UserEvent::ScanFinished(rep) => {
+                                if let Some(entity) = panel_entity(&loop_slot) {
+                                    entity.update(app, |panel, cx| {
+                                        panel.on_scan_finished(rep, cx);
+                                    });
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            Event::LoopDestroyed => {
-                close_panel(&core, &mut panel);
-            }
+                    if let Some(entity) = panel_entity(&loop_slot) {
+                        entity.update(app, |panel, cx| panel.tick(cx));
+                    }
+                    if due_slow {
+                        slow_tasks(&loop_tray, &loop_slot);
+                    }
+                });
+            })
+            .detach();
+        });
 
-            _ => {}
-        }
-        if *control_flow != ControlFlow::Exit {
-            *control_flow = ControlFlow::WaitUntil(next_tick);
-        }
-    });
-
-    // event_loop.run 正常不返回（进程在 Exit 后由 tao 结束）
+    // 进程由 gpui 在退出时结束；正常路径不会走到这里。
+    0
 }
 
-/// 面板打开（或已开就聚焦）
-fn open_or_focus(
-    core: &Arc<Core>,
-    target: &EventLoopWindowTarget<UserEvent>,
-    panel: &mut Option<panel::Panel>,
-) {
-    match panel {
-        Some(p) => p.focus(),
-        None => match panel::open(core, target) {
-            Ok(p) => *panel = Some(p),
-            Err(e) => core.toast(&e),
-        },
+fn panel_entity(slot: &PanelSlotRef) -> Option<Entity<ui::Panel>> {
+    slot.borrow().entity.clone()
+}
+
+/// 打开面板；若已打开则把它提到前台。
+fn open_panel(cx: &mut App, core: &Arc<Core>, slot: &PanelSlotRef) {
+    if let Some(window) = slot.borrow().window {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(920.), px(720.)), cx)),
+        window_min_size: Some(size(px(760.), px(560.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(PANEL_TITLE.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let core2 = core.clone();
+    match gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| ui::Panel::new(core2, window, cx))
+    }) {
+        Ok((window, entity)) => {
+            core.set_panel_open(true);
+            *slot.borrow_mut() = PanelSlot {
+                entity: Some(entity),
+                window: Some(window),
+            };
+            // 面板是暗色主题，标题栏也要跟着暗。窗口刚建好就能按标题找到它；
+            // 每秒的慢任务里再补一次，防止平台延迟建窗时漏掉。
+            win::dark_titlebar(PANEL_TITLE);
+        }
+        Err(e) => eprintln!("面板打开失败：{}", e),
     }
 }
 
-/// 关面板 = 整体销毁（内存回落）。
-/// 扫描善后在这里收口：
-///   * 扫描还在跑 → 置取消标志 + 强杀子进程，扫描线程的取消路径会把 daemon 拉回来；
-///   * 扫描已停在"等选表"（粘滞标志）→ 直接把 daemon 拉回来。
-/// 两条路都不走的话，daemon 会一直停着没人管（旧版的窟窿）。
-fn close_panel(core: &Arc<Core>, panel: &mut Option<panel::Panel>) {
-    if let Some(p) = panel.take() {
-        core.set_panel_open(false);
-        drop(p); // 字段序：webview 先析构 → WebView2 渲染进程退出
+/// 把最新状态同步到面板实体。
+fn refresh_panel(cx: &mut App, slot: &PanelSlotRef) {
+    if let Some(entity) = panel_entity(slot) {
+        entity.update(cx, |panel, cx| {
+            panel.sync(cx);
+            panel.tick(cx);
+            cx.notify();
+        });
     }
+}
+
+/// 向面板推一条 toast。面板未打开时忽略。
+fn push_toast(cx: &mut App, slot: &PanelSlotRef, message: &str) {
+    if let Some(entity) = panel_entity(slot) {
+        entity.update(cx, |panel, cx| {
+            panel.toast(message);
+            cx.notify();
+        });
+    }
+}
+
+/// 面板关闭后的扫描善后（与窗口销毁绑定，托盘退出路径也复用）。
+fn close_panel_cleanup(core: &Arc<Core>) {
     if core.scan_running.swap(false, Ordering::SeqCst) {
-        // 置取消标志 + 强杀扫描与探测两个子进程（scan_job::cancel_scan 收口）
-        crate::scan_job::cancel_scan(core);
-        // 扫描线程的取消分支看到标志会恢复 daemon；它失败时置回的粘滞标志
-        // 由下面的消费点兜底。
+        // 置取消标志 + 强杀扫描与探测两个子进程；扫描线程的取消分支会恢复 daemon
+        scan_job::cancel_scan(core);
     }
     if core.scan_needs_restore.swap(false, Ordering::SeqCst) {
         let core2 = core.clone();
         std::thread::spawn(move || {
             if ctl::running() {
-                crate::scan_job::clear_marker();
+                scan_job::clear_marker();
                 return;
             }
             if let Err(e) = ctl::start() {
@@ -249,25 +306,55 @@ fn close_panel(core: &Arc<Core>, panel: &mut Option<panel::Panel>) {
                 core2.scan_needs_restore.store(true, Ordering::SeqCst);
                 core2.toast(&format!("hr-daemon 自动启动失败：{}", e));
             } else {
-                crate::scan_job::clear_marker();
+                scan_job::clear_marker();
             }
         });
     }
 }
 
-/// 占位辅助已删除：面板统一在事件循环闭包内创建，见 open_on_start / open_or_focus。
+fn toggle_autostart(core: &Arc<Core>, tray_slot: &TraySlot) {
+    let enabled = autostart::get().is_some();
+    match actions::set_autostart(!enabled) {
+        Ok(()) => {
+            if let Some(tray) = tray_slot.borrow().as_ref() {
+                tray.sync_autostart(!enabled);
+            }
+            core.toast(if enabled {
+                "已关闭开机自启"
+            } else {
+                "已开启开机自启，登录后只在托盘运行"
+            });
+        }
+        Err(e) => core.toast(&e),
+    }
+}
+
+/// 退出：先确保扫描子进程收手，再请求 gpui 结束进程。
+fn quit(cx: &mut App, core: &Arc<Core>) {
+    scan_job::cancel_scan(core);
+    cx.quit();
+}
+
+/// 每秒一轮的慢杂务：托盘「开机自启」勾选与注册表对齐、面板深色标题栏兜底。
+fn slow_tasks(tray_slot: &TraySlot, slot: &PanelSlotRef) {
+    if let Some(tray) = tray_slot.borrow().as_ref() {
+        tray.sync_autostart(autostart::get().is_some());
+    }
+    if slot.borrow().window.is_some() {
+        win::dark_titlebar(PANEL_TITLE);
+    }
+}
 
 // ---------------------------------------------------------------- 后台线程
 
 fn spawn_status_thread(core: Arc<Core>) {
     std::thread::spawn(move || {
-        let mut reader = shared_mem::Reader::new();
         // 上一轮 daemon 存活态；None = 第一轮只建基线，不报警
         let mut prev_running: Option<bool> = None;
         loop {
             unsafe { win::Sleep(1000) };
-            // 探活无条件做：互斥体探测很便宜，而且上一轮状态要连续记录，
-            // 面板没开时 daemon 没了也得知道，等面板打开后跳变检测才有基线
+            // 探活无条件做：互斥体探测很便宜，面板没开时 daemon 没了也得知道，
+            // 等面板打开后跳变检测才有基线
             let daemon = ctl::running();
             if prev_running == Some(true) && !daemon {
                 // running→stopped 跳变。三张豁免票：扫描在跑（扫描自己会停
@@ -282,56 +369,9 @@ fn spawn_status_thread(core: Arc<Core>) {
                 }
             }
             prev_running = Some(daemon);
-            if !core.panel_open.load(Ordering::SeqCst) {
-                continue;
+            if core.panel_open.load(Ordering::SeqCst) {
+                core.refresh();
             }
-            let now = shared_mem::now_ms();
-            let timeout = core.timeout_ms.load(Ordering::SeqCst) as u64;
-            // daemon 没跑就是没跑：映射对象因为读端握着句柄而活着，daemon 退出后
-            // read() 仍会返回最后一条旧快照——拿它当"在跑"的依据，面板就永远
-            // 显示运行中、启动按钮永远灰着（踩过的坑）。所以先问互斥体再看数据。
-            let payload = if !daemon {
-                json!({
-                    "daemon": false,
-                    "bpm": -1,
-                    "status": "off",
-                    "device": "",
-                    "ageSec": 0,
-                    "scanning": core.scan_running.load(Ordering::SeqCst),
-                })
-            } else {
-                match reader.read() {
-                    Some(s) => {
-                        let bpm = s.effective_bpm(now, timeout);
-                        let status = if bpm >= 0 {
-                            "ok"
-                        } else {
-                            match s.status {
-                                shared_mem::HRS_CONNECTING => "connecting",
-                                shared_mem::HRS_TIMEOUT => "timeout",
-                                _ => "nodata",
-                            }
-                        };
-                        json!({
-                            "daemon": true,
-                            "bpm": bpm,
-                            "status": status,
-                            "device": s.device,
-                            "ageSec": now.saturating_sub(s.tick_ms) / 1000,
-                            "scanning": core.scan_running.load(Ordering::SeqCst),
-                        })
-                    }
-                    None => json!({
-                        "daemon": true,
-                        "bpm": -1,
-                        "status": "connecting",
-                        "device": "",
-                        "ageSec": 0,
-                        "scanning": core.scan_running.load(Ordering::SeqCst),
-                    }),
-                }
-            };
-            core.eval(format!("window.__hr.status({});", payload));
         }
     });
 }
@@ -339,7 +379,12 @@ fn spawn_status_thread(core: Arc<Core>) {
 fn spawn_open_event_thread(core: Arc<Core>) {
     std::thread::spawn(move || {
         let ev = unsafe {
-            win::CreateEventW(std::ptr::null_mut(), 0, 0, win::wide(names::MANAGER_OPEN_EVENT).as_ptr())
+            win::CreateEventW(
+                std::ptr::null_mut(),
+                0,
+                0,
+                win::wide(names::MANAGER_OPEN_EVENT).as_ptr(),
+            )
         };
         if ev.is_null() {
             return;
@@ -347,7 +392,7 @@ fn spawn_open_event_thread(core: Arc<Core>) {
         loop {
             let r = unsafe { win::WaitForSingleObject(ev, win::INFINITE) };
             if r == win::WAIT_OBJECT_0 {
-                let _ = core.proxy.send_event(UserEvent::OpenPanel);
+                let _ = core.tx.send(UserEvent::OpenPanel);
             } else {
                 // WAIT_FAILED 之类的意外返回：睡一觉再试，别忙等空转
                 unsafe { win::Sleep(1000) };

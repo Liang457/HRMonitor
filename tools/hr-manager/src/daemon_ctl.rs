@@ -53,9 +53,7 @@ fn is_daemon_window(h: win::Hwnd) -> bool {
     }
     let mut buf = vec![0u16; 512];
     let mut len = buf.len() as u32;
-    let ok = unsafe {
-        win::QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len)
-    };
+    let ok = unsafe { win::QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len) };
     unsafe { win::CloseHandle(proc) };
     if ok == 0 {
         return true;

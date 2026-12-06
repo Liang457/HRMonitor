@@ -149,10 +149,17 @@ pub fn run_scan(
     let exe = ctl::daemon_path();
     if !exe.exists() {
         restore(&mut outcome, standalone);
-        outcome.error = Some(format!("找不到 {}，先构建：cmd /c daemon\\build.cmd", exe.display()));
+        outcome.error = Some(format!(
+            "找不到 {}，先构建：cmd /c daemon\\build.cmd",
+            exe.display()
+        ));
         return outcome;
     }
-    let args = vec!["--scan".to_string(), secs.to_string(), "--quiet".to_string()];
+    let args = vec![
+        "--scan".to_string(),
+        secs.to_string(),
+        "--quiet".to_string(),
+    ];
     let child = match proc::spawn_child(&exe, &args) {
         Ok(c) => c,
         Err(e) => {
@@ -188,12 +195,12 @@ pub fn run_scan(
         let stdout = child.stdout.take().expect("spawn_child 一定带 stdout");
         scope.spawn(move || {
             let mut reader = std::io::BufReader::new(stdout);
-            let mut queued: HashSet<String> = HashSet::new();   // 已入队探测的 mac
+            let mut queued: HashSet<String> = HashSet::new(); // 已入队探测的 mac
             let mut count = 0usize;
             loop {
                 let mut line = Vec::new();
                 match reader.read_until(b'\n', &mut line) {
-                    Ok(0) => break,   // EOF：子进程结束（或被取消 kill 掉）
+                    Ok(0) => break, // EOF：子进程结束（或被取消 kill 掉）
                     Ok(_) => {}
                     Err(_) => break,
                 }
@@ -208,7 +215,10 @@ pub fn run_scan(
                     }
                     match parse_line(part) {
                         Some(Parsed::Device { mac, name }) => {
-                            let _ = reader_tx.send(ScanEvent::Device { mac: mac.clone(), name });
+                            let _ = reader_tx.send(ScanEvent::Device {
+                                mac: mac.clone(),
+                                name,
+                            });
                             // 发现即入队：集合按大写去重，同一台的名字补全不再排
                             if queued.insert(mac.to_ascii_uppercase()) {
                                 let _ = req_tx.send(mac);
@@ -219,7 +229,7 @@ pub fn run_scan(
                     }
                 }
             }
-            drop(req_tx);   // 关请求通道 = 告诉探测线程不会再有新设备
+            drop(req_tx); // 关请求通道 = 告诉探测线程不会再有新设备
             let _ = reader_tx.send(ScanEvent::Done { count });
         });
 
@@ -232,7 +242,7 @@ pub fn run_scan(
                 probe_one(&probe_exe, &mac, stop, probe_cancel, &probe_tx);
             }
         });
-        drop(ev_tx);   // 本线程不留发送端：两个线程都收尾后 recv() 才会 Err
+        drop(ev_tx); // 本线程不留发送端：两个线程都收尾后 recv() 才会 Err
 
         // ---- 4. 事件转发。Done 行先攒着：等探测线程退出（队列排空、最后一台
         // 也发了 ProbeDone）再发 on_event(Done)——识别中的面板要一直停留在扫描
@@ -245,7 +255,7 @@ pub fn run_scan(
                     held_done = Some(ScanEvent::Done { count });
                 }
                 Ok(ev) => on_event(ev),
-                Err(_) => break,   // 两个线程都收尾了
+                Err(_) => break, // 两个线程都收尾了
             }
         }
     });
@@ -286,7 +296,9 @@ fn probe_one(
     ev_tx: &mpsc::Sender<ScanEvent>,
 ) {
     if stop.load(Ordering::Relaxed) {
-        let _ = ev_tx.send(ScanEvent::ProbeDone { mac: mac.to_string() });
+        let _ = ev_tx.send(ScanEvent::ProbeDone {
+            mac: mac.to_string(),
+        });
         return;
     }
     let args = vec![
@@ -299,7 +311,9 @@ fn probe_one(
     let mut child = match proc::spawn_child(exe, &args) {
         Ok(c) => c,
         Err(_) => {
-            let _ = ev_tx.send(ScanEvent::ProbeDone { mac: mac.to_string() });
+            let _ = ev_tx.send(ScanEvent::ProbeDone {
+                mac: mac.to_string(),
+            });
             return;
         }
     };
@@ -329,7 +343,11 @@ fn probe_one(
             }
             match parse_probe_line(part) {
                 Some(ProbeParsed::Probe { name, bpm }) => {
-                    let _ = ev_tx.send(ScanEvent::Probe { mac: mac.to_string(), name, bpm });
+                    let _ = ev_tx.send(ScanEvent::Probe {
+                        mac: mac.to_string(),
+                        name,
+                        bpm,
+                    });
                 }
                 // done 行不直接转发：收尾事件走上面的 EOF 路径
                 Some(ProbeParsed::Done) | None => {}
@@ -338,7 +356,9 @@ fn probe_one(
     }
     let _ = child.wait(5000);
     *probe_cancel.lock().unwrap() = None;
-    let _ = ev_tx.send(ScanEvent::ProbeDone { mac: mac.to_string() });
+    let _ = ev_tx.send(ScanEvent::ProbeDone {
+        mac: mac.to_string(),
+    });
 }
 
 enum ProbeParsed {
@@ -350,7 +370,11 @@ fn parse_probe_line(line: &str) -> Option<ProbeParsed> {
     let v: Value = serde_json::from_str(line).ok()?;
     match v.get("type")?.as_str()? {
         "probe" => Some(ProbeParsed::Probe {
-            name: v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+            name: v
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string(),
             bpm: v.get("bpm").and_then(|b| b.as_i64()).unwrap_or(-1) as i32,
         }),
         "done" => Some(ProbeParsed::Done),
@@ -360,7 +384,11 @@ fn parse_probe_line(line: &str) -> Option<ProbeParsed> {
 
 fn restore(outcome: &mut ScanOutcome, standalone: bool) {
     if outcome.stopped_daemon && !outcome.daemon_restored {
-        let r = if standalone { ctl::start_standalone() } else { ctl::start() };
+        let r = if standalone {
+            ctl::start_standalone()
+        } else {
+            ctl::start()
+        };
         if r.is_ok() {
             outcome.daemon_restored = true;
             clear_marker();
@@ -406,7 +434,11 @@ fn parse_line(line: &str) -> Option<Parsed> {
     match v.get("type")?.as_str()? {
         "device" => Some(Parsed::Device {
             mac: v.get("mac")?.as_str()?.to_string(),
-            name: v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+            name: v
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string(),
         }),
         "done" => Some(Parsed::Done {
             count: v.get("count")?.as_u64()? as usize,
@@ -422,39 +454,68 @@ pub fn run_scan_cli(secs: u32) -> i32 {
     use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
 
-    println!("正在扫描心率广播设备（{} 秒）… 手表请停在\"心率广播\"页面并保持亮屏。", secs);
+    println!(
+        "正在扫描心率广播设备（{} 秒）… 手表请停在\"心率广播\"页面并保持亮屏。",
+        secs
+    );
     let stop = AtomicBool::new(false);
     let cancel_slot: CancelSlot = Mutex::new(None);
     let probe_cancel: CancelSlot = Mutex::new(None);
     let mut devices: Vec<(String, String)> = Vec::new();
-    let out = run_scan(secs, &stop, &cancel_slot, &probe_cancel, true, |ev| match ev {
-        ScanEvent::Stopping => {
-            print!("hr-daemon 正在运行，先停掉它（手表连着时不广播）...");
-            let _ = std::io::stdout().flush();
-        }
-        ScanEvent::Waiting => println!("已停，等 2 秒让手表恢复广播"),
-        ScanEvent::Device { mac, name } => {
-            if let Some(slot) = devices.iter_mut().find(|(m, _)| m.eq_ignore_ascii_case(&mac)) {
-                slot.1 = name;
-            } else {
-                devices.push((mac.clone(), name.clone()));
-                println!("  发现 {:<17} {}", mac, if name.is_empty() { "（还没拿到名字）" } else { &name });
+    let out = run_scan(
+        secs,
+        &stop,
+        &cancel_slot,
+        &probe_cancel,
+        true,
+        |ev| match ev {
+            ScanEvent::Stopping => {
+                print!("hr-daemon 正在运行，先停掉它（手表连着时不广播）...");
+                let _ = std::io::stdout().flush();
             }
-        }
-        ScanEvent::Probe { mac, name, bpm } => {
-            // 逐台识别结果：真名 / 实时心率边探边打
-            if bpm >= 0 {
-                println!("  识别 {:<17} {}  {} bpm",
-                         mac, if name.is_empty() { "（还没拿到名字）" } else { &name }, bpm);
-            } else if !name.is_empty() {
-                println!("  识别 {:<17} {}", mac, &name);
-            } else {
-                println!("  识别中…（{}）", mac);
+            ScanEvent::Waiting => println!("已停，等 2 秒让手表恢复广播"),
+            ScanEvent::Device { mac, name } => {
+                if let Some(slot) = devices
+                    .iter_mut()
+                    .find(|(m, _)| m.eq_ignore_ascii_case(&mac))
+                {
+                    slot.1 = name;
+                } else {
+                    devices.push((mac.clone(), name.clone()));
+                    println!(
+                        "  发现 {:<17} {}",
+                        mac,
+                        if name.is_empty() {
+                            "（还没拿到名字）"
+                        } else {
+                            &name
+                        }
+                    );
+                }
             }
-        }
-        ScanEvent::ProbeDone { .. } => {}
-        ScanEvent::Done { .. } => {}
-    });
+            ScanEvent::Probe { mac, name, bpm } => {
+                // 逐台识别结果：真名 / 实时心率边探边打
+                if bpm >= 0 {
+                    println!(
+                        "  识别 {:<17} {}  {} bpm",
+                        mac,
+                        if name.is_empty() {
+                            "（还没拿到名字）"
+                        } else {
+                            &name
+                        },
+                        bpm
+                    );
+                } else if !name.is_empty() {
+                    println!("  识别 {:<17} {}", mac, &name);
+                } else {
+                    println!("  识别中…（{}）", mac);
+                }
+            }
+            ScanEvent::ProbeDone { .. } => {}
+            ScanEvent::Done { .. } => {}
+        },
+    );
 
     if let Some(e) = &out.error {
         eprintln!("扫描失败：{}", e);
