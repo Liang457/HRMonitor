@@ -30,7 +30,7 @@ hr-manager 的 GUI 栈（gpui-kit + tray-icon）与构建期嵌版本信息的 w
   （退避从 1 秒翻倍到 30 秒）
 - **两个显示端**：Afterburner 里是一条名为 `Heart rate` 的原生监控数据源（bpm），
   TrafficMonitor 里是任务栏上的一项 `HR 128`
-- **管理器 hr-manager**：托盘常驻 + 桌面化三标签配置面板（心率与连接、配置、插件），
+- **管理器 hr-manager**：托盘常驻 + 桌面化 WinUI 风格配置面板（左侧导航：心率与连接、配置、插件），
   实时心率、扫描选表（自动识别设备名与实时心率）、改配置、开机自启、打开插件目录都在面板里；
   右上角开关单独启停 hr-daemon
 - **两进程互相监测**：daemon 默认监视 hr-manager，探测不到就宽限 5 秒自动退出

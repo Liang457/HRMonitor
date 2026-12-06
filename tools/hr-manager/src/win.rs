@@ -57,9 +57,14 @@ pub const KEY_READ: u32 = 0x0002_0019;
 pub const KEY_WRITE: u32 = 0x0002_0006;
 pub const REG_SZ: u32 = 1;
 pub const REG_EXPAND_SZ: u32 = 2;
+pub const REG_DWORD: u32 = 4;
 
 // ShellExecuteW 的 Show 命令
 pub const SW_SHOWNORMAL: i32 = 1;
+
+// DwmSetWindowAttribute：圆角偏好
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+pub const DWMWCP_ROUND: u32 = 2;
 
 #[repr(C)]
 pub struct StartupInfoW {
@@ -96,6 +101,23 @@ pub struct ProcessInformation {
     pub h_thread: Handle,
     pub dw_process_id: u32,
     pub dw_thread_id: u32,
+}
+
+/// RtlGetVersion 的输出结构。
+#[repr(C)]
+pub struct OsVersionInfoW {
+    pub os_version_info_size: u32,
+    pub major_version: u32,
+    pub minor_version: u32,
+    pub build_number: u32,
+    pub platform_id: u32,
+    pub csd_version: [u16; 128],
+}
+
+impl Default for OsVersionInfoW {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// SECURITY_ATTRIBUTES（只为了 bInheritHandle）
@@ -252,9 +274,19 @@ extern "system" {
 
 #[link(name = "dwmapi")]
 extern "system" {
-    /// 桌面窗口管理器属性。attr 20 = 深色标题栏（DWMWA_USE_IMMERSIVE_DARK_MODE），
-    /// 旧系统不认识时返回错误码，忽略即可。
-    pub fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, value: *const c_void, size: u32) -> i32;
+    /// 设置窗口的 DWM 属性。老系统不认识新属性时返回失败，调用方静默跳过。
+    pub fn DwmSetWindowAttribute(
+        hwnd: Hwnd,
+        attribute: u32,
+        value: *const c_void,
+        size: u32,
+    ) -> i32;
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    /// 系统真实版本号，不受兼容性视图影响（GetVersionEx 会被骗）。
+    fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -314,23 +346,113 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 把面板窗口的标题栏切成深色。
+/// 读一个 HKCU 下的 DWORD。
+fn read_dword(sub_key: &str, value: &str) -> Option<u32> {
+    let mut key: Hkey = std::ptr::null_mut();
+    let sub_key = wide(sub_key);
+    let opened =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_key.as_ptr(), 0, KEY_READ, &mut key) };
+    if opened != 0 {
+        return None;
+    }
+    let mut data: u32 = 0;
+    let mut data_len: u32 = 4;
+    let mut kind: u32 = 0;
+    let value = wide(value);
+    let queried = unsafe {
+        RegQueryValueExW(
+            key,
+            value.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            &mut data as *mut u32 as *mut u8,
+            &mut data_len,
+        )
+    };
+    unsafe { RegCloseKey(key) };
+    if queried == 0 && kind == REG_DWORD && data_len == 4 {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+/// 系统当前是否深色主题。读不到按深色处理，与面板原行为一致。
+pub fn system_is_dark() -> bool {
+    const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    read_dword(PERSONALIZE, "AppsUseLightTheme")
+        .map(|v| v == 0)
+        .unwrap_or(true)
+}
+
+/// 系统是否开启透明效果。关掉时 Mica 背板没有意义，退回不透明窗口。
+fn transparency_enabled() -> bool {
+    use std::sync::OnceLock;
+    const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        read_dword(PERSONALIZE, "EnableTransparency")
+            .map(|v| v != 0)
+            .unwrap_or(true)
+    })
+}
+
+/// 系统真实 build 号。
+fn os_build() -> u32 {
+    use std::sync::OnceLock;
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut info = OsVersionInfoW {
+            os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+            ..Default::default()
+        };
+        let status = unsafe { RtlGetVersion(&mut info) };
+        if status >= 0 {
+            info.build_number
+        } else {
+            0
+        }
+    })
+}
+
+/// 能否用 Mica 背板：Windows 11 22H2 起，且没有被强制不透明。
 ///
-/// 面板整体是暗色主题，系统默认的浅色标题栏很突兀。按窗口标题找自己的窗口，
-/// 用进程号复核一次，避免误伤别的进程里的同名窗口；旧系统不认这个属性时
-/// DwmSetWindowAttribute 返回错误码，忽略即可。
-pub fn dark_titlebar(title: &str) {
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(title).as_ptr()) };
-    if hwnd.is_null() {
-        return;
+/// `HR_MANAGER_OPAQUE_WINDOW=1` 是排障开关（远程桌面、截图异常时用）；
+/// 系统关掉透明效果时也退回不透明。
+pub fn mica_supported() -> bool {
+    if std::env::var_os("HR_MANAGER_OPAQUE_WINDOW").is_some() {
+        return false;
     }
-    let mut pid: u32 = 0;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid != std::process::id() {
-        return;
-    }
-    let on: i32 = 1;
-    unsafe {
-        DwmSetWindowAttribute(hwnd, 20, &on as *const i32 as *const c_void, 4);
+    os_build() >= 22621 && transparency_enabled()
+}
+
+/// 把面板窗口的四角改成 Windows 11 的圆角。
+///
+/// gpui 不给窗口句柄，只能按标题找回自己的 hwnd；窗口刚创建时标题可能还没
+/// 落到系统里，所以短重试几次。Windows 10 及更早版本没有这个属性，DWM 会
+/// 返回失败，静默忽略即可。
+pub fn round_panel_corners(title: &str) {
+    let title = wide(title);
+    for _ in 0..10 {
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if !hwnd.is_null() {
+            // 同名窗口不能误伤：用进程号复核一次。
+            let mut pid: u32 = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != std::process::id() {
+                return;
+            }
+            let preference: u32 = DWMWCP_ROUND;
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &preference as *const u32 as *const c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            return;
+        }
+        unsafe { Sleep(20) };
     }
 }

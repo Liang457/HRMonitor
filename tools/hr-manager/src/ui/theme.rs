@@ -1,140 +1,211 @@
-//! 把 MD3 配色令牌映射到 gpui-kit 的语义 token。
+//! 把 WinUI 产品令牌灌进 gpui-kit 的语义主题与旧字段。
 //!
-//! 目标是与原面板同一套观感：卡片用 surface-container-low，设备行用
-//! surface-container-high，主色为浅粉种子导出的 primary。dark.css 的导出只带
-//! 核心角色，缺少 M3 的 `*-fixed` 变体；用到它们的语义项就近取同族主角色，
-//! 不另造数值。表格/侧栏/图表等面板没用到的 token 也一并落位，保证整套调色板
-//! 都有明确归属。
+//! 组件库还在读 `ThemeColor` 上的一批旧字段（switch、tab、table、scrollbar 等），
+//! 所以除了 `apply_semantic_tokens`，这里也按 WinUI 的观感把旧字段补齐。
+//! 窗口根节点的背景由 [`install_surface`] 接管：Mica 可用时保持透明，让背板透出来。
 
-use gpui_kit::component::theme::ThemeColor;
-use gpui_kit::Hsla;
-use gpui_kit::Rgba;
+use std::sync::OnceLock;
 
-use crate::ui::palette::Palette;
+use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{
+    div, px, transparent_black, App, Context, Div, FontFallbacks, Hsla, IntoElement,
+    Refineable as _, Render, Rgba, SharedString, Stateful, StyleRefinement, Styled as _, Window,
+};
+
+use crate::ui::tokens::{
+    self, Palette, FONT_DISPLAY, FONT_FALLBACKS, FONT_TEXT, RADIUS, RADIUS_CARD, TEXT_SIZE,
+};
+use crate::win;
 
 fn h(c: Rgba) -> Hsla {
     c.into()
 }
 
-fn alpha(c: Rgba, a: f32) -> Hsla {
-    let mut s: Hsla = c.into();
-    s.a = a;
-    s
+/// 系统当前是深色还是浅色。读不到默认深色，与面板原行为一致。
+pub fn system_mode() -> ThemeMode {
+    if win::system_is_dark() {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
 }
 
-/// 按 MD3 角色重设整套 token。
-pub fn apply(colors: &mut ThemeColor, p: &Palette) {
-    colors.background = h(p.background);
-    colors.foreground = h(p.onBackground);
-    colors.border = h(p.outlineVariant);
-    colors.muted = h(p.surfaceContainerLow);
-    colors.muted_foreground = h(p.onSurfaceVariant);
-    colors.primary = h(p.primary);
-    colors.primary_foreground = h(p.onPrimary);
-    colors.primary_hover = h(p.primaryContainer);
-    colors.primary_active = h(p.primary);
-    colors.secondary = h(p.secondary);
-    colors.secondary_foreground = h(p.onSecondary);
-    colors.secondary_hover = h(p.secondaryContainer);
-    colors.secondary_active = h(p.secondary);
-    colors.accent = h(p.surfaceTint);
-    colors.accent_foreground = h(p.onPrimary);
-    // 输入框底用最高一档容器色，才压得住卡片的 surfaceContainerLow。
-    colors.input = h(p.surfaceContainerHighest);
-    colors.caret = h(p.primary);
-    colors.ring = h(p.primary);
-    colors.selection = alpha(p.primary, 0.22);
-    // 开关关掉时必须与打开时不同色：gpui-kit 的开关用 switch 画轨道底、
-    // primary 画选中轨道，两处都给 primary 会让关着的开关看着像打开。
-    colors.switch = h(p.surfaceContainerHighest);
-    colors.switch_thumb = h(p.onPrimary);
-    colors.slider_bar = h(p.primary);
-    colors.slider_thumb = h(p.primary);
-    colors.progress_bar = h(p.primary);
-    colors.scrollbar = h(p.surfaceContainerLow);
-    colors.scrollbar_thumb = h(p.surfaceContainerHighest);
-    colors.scrollbar_thumb_hover = h(p.outlineVariant);
-    colors.tab_bar = h(p.surface);
-    colors.tab = h(p.onSurfaceVariant);
-    colors.tab_active = alpha(p.primary, 0.12);
-    colors.tab_active_foreground = h(p.primary);
-    colors.tab_foreground = h(p.onSurfaceVariant);
-    colors.title_bar = h(p.surfaceContainerLow);
-    colors.title_bar_border = h(p.outlineVariant);
-    colors.status_bar = h(p.surfaceContainerLow);
-    colors.status_bar_border = h(p.outlineVariant);
-    colors.popover = h(p.surfaceContainerLow);
-    colors.popover_foreground = h(p.onSurface);
-    colors.list = h(p.surfaceContainerHigh);
-    colors.list_hover = h(p.surfaceContainerHighest);
-    colors.list_active = h(p.primaryContainer);
-    colors.list_active_border = h(p.primary);
-    colors.list_even = h(p.surfaceContainerLow);
-    colors.list_head = h(p.surfaceContainerLow);
-    colors.list_highlight_foreground = h(p.onPrimaryContainer);
-    colors.accordion = h(p.surfaceContainer);
-    colors.group_box = h(p.surfaceContainer);
-    colors.group_box_foreground = h(p.onSurface);
-    colors.description_list_label = h(p.surfaceContainerLowest);
-    colors.description_list_label_foreground = h(p.onTertiaryContainer);
-    colors.skeleton = h(p.surfaceVariant);
-    colors.sidebar = h(p.surfaceContainer);
-    colors.sidebar_border = h(p.outline);
-    colors.sidebar_foreground = h(p.onSurface);
-    colors.sidebar_primary = h(p.primaryContainer);
-    colors.sidebar_primary_foreground = h(p.onPrimaryContainer);
-    colors.sidebar_accent = h(p.inversePrimary);
-    colors.sidebar_accent_foreground = h(p.onPrimary);
-    colors.table = h(p.surfaceContainerLow);
-    colors.table_head = h(p.surfaceContainerHigh);
-    colors.table_even = h(p.surfaceDim);
-    colors.table_hover = h(p.surfaceBright);
-    colors.table_active = h(p.primaryContainer);
-    colors.table_active_border = h(p.primary);
-    colors.table_row_border = h(p.outlineVariant);
-    colors.chart_1 = h(p.tertiary);
-    colors.chart_2 = h(p.secondary);
-    colors.chart_3 = h(p.primary);
-    colors.chart_4 = h(p.error);
-    colors.chart_5 = h(p.ok);
-    colors.chart_bullish = h(p.ok);
-    colors.chart_bearish = h(p.error);
-    colors.chart_grid = h(p.shadow);
-    colors.danger = h(p.error);
-    colors.danger_foreground = h(p.onError);
-    colors.danger_hover = h(p.errorContainer);
-    colors.danger_active = h(p.onErrorContainer);
-    colors.warning = h(p.warn);
-    colors.warning_foreground = h(p.background);
-    colors.success = h(p.ok);
-    colors.success_foreground = h(p.background);
-    colors.info = h(p.secondary);
-    colors.info_foreground = h(p.onSecondary);
-    colors.button = h(p.surfaceContainerHigh);
-    colors.button_hover = h(p.surfaceContainerHighest);
-    colors.button_active = h(p.surfaceContainerHighest);
-    colors.button_foreground = h(p.onSurface);
-    colors.button_primary = h(p.primary);
-    colors.button_primary_hover = h(p.primaryContainer);
-    colors.button_primary_active = h(p.primaryContainer);
-    colors.button_primary_foreground = h(p.onPrimary);
-    colors.button_secondary = h(p.secondaryContainer);
-    colors.button_secondary_hover = h(p.secondary);
-    colors.button_secondary_active = h(p.secondaryContainer);
-    colors.button_secondary_foreground = h(p.onSecondaryContainer);
-    colors.button_warning = h(p.tertiaryContainer);
-    colors.button_warning_hover = h(p.tertiaryContainer);
-    colors.button_warning_active = h(p.tertiaryContainer);
-    colors.button_warning_foreground = h(p.onTertiary);
-    colors.button_info = h(p.inverseSurface);
-    colors.button_info_hover = h(p.inverseSurface);
-    colors.button_info_active = h(p.inverseSurface);
-    colors.button_info_foreground = h(p.inverseOnSurface);
-    colors.link = h(p.primary);
-    colors.link_hover = h(p.primaryContainer);
-    colors.link_active = h(p.primary);
-    colors.overlay = alpha(p.scrim, 0.32);
-    colors.window_border = h(p.outlineVariant);
-    colors.drop_target = alpha(p.primary, 0.2);
-    colors.drag_border = h(p.primary);
+static DISPLAY_FAMILY: OnceLock<SharedString> = OnceLock::new();
+
+/// 标题与心率大数字用的字族，已按本机安装情况解析。
+pub fn display_family() -> SharedString {
+    DISPLAY_FAMILY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::new_static(FONT_DISPLAY))
+}
+
+/// 字族候选里第一个本机装了的。装载列表来自目标系统，缺字体时退回排序末尾。
+fn resolve_family(cx: &App, candidates: &[&'static str]) -> Option<SharedString> {
+    let installed = cx.text_system().all_font_names();
+    candidates
+        .iter()
+        .find(|name| installed.iter().any(|font| font.as_str() == **name))
+        .map(|name| SharedString::new_static(*name))
+}
+
+/// 应用一套 WinUI 令牌。
+pub fn apply(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
+    let p = match mode {
+        ThemeMode::Dark => Palette::DARK,
+        ThemeMode::Light => Palette::LIGHT,
+    };
+
+    // 先切模式；Theme::change 会载入内置主题，随后再覆盖成产品令牌。
+    Theme::change(mode, window, cx);
+
+    let text = resolve_family(cx, &[FONT_TEXT, "Segoe UI", "Microsoft YaHei UI"])
+        .unwrap_or_else(|| SharedString::new_static("Segoe UI"));
+    let display = resolve_family(
+        cx,
+        &[FONT_DISPLAY, FONT_TEXT, "Segoe UI", "Microsoft YaHei UI"],
+    )
+    .unwrap_or_else(|| text.clone());
+    let _ = DISPLAY_FAMILY.set(display);
+
+    let theme = Theme::global_mut(cx);
+    let mut semantic = theme.semantic_tokens();
+    semantic.colors.background = h(p.window_bg);
+    semantic.colors.foreground = h(p.ink);
+    // 弹出层与对话框要实底，不能把后面的内容透进来。
+    semantic.colors.surface = h(tokens::surface(&p));
+    semantic.colors.surface_foreground = h(p.ink);
+    semantic.colors.primary = h(p.accent);
+    semantic.colors.primary_foreground = h(p.on_accent);
+    semantic.colors.secondary = h(p.control);
+    semantic.colors.secondary_foreground = h(p.ink);
+    semantic.colors.muted = h(p.layer);
+    semantic.colors.muted_foreground = h(p.ink_secondary);
+    semantic.colors.accent = h(p.subtle_hover);
+    semantic.colors.accent_foreground = h(p.ink);
+    semantic.colors.destructive = h(p.danger);
+    semantic.colors.destructive_foreground = h(p.on_accent);
+    semantic.colors.border = h(p.stroke);
+    semantic.colors.input = h(p.control);
+    semantic.colors.ring = h(p.accent);
+    semantic.colors.selection = h(p.accent).opacity(0.22);
+    semantic.typography.md.size = px(TEXT_SIZE);
+    semantic.typography.sans = text;
+    semantic.radius.md = px(RADIUS);
+    semantic.radius.lg = px(RADIUS_CARD);
+    theme.apply_semantic_tokens(&semantic);
+
+    // 旧字段：组件库的 Tab、按钮、表格、滚动条还在读。
+    // 按钮变体读的是 primary/secondary/button_* 这些角色，内置主题里 primary 是
+    // neutral-900（近黑），不覆盖的话"主要按钮"会画成黑底。
+    theme.colors.primary = h(p.accent);
+    theme.colors.primary_foreground = h(p.on_accent);
+    theme.colors.primary_hover = h(tokens::accent_hover(&p));
+    theme.colors.primary_active = h(tokens::accent_pressed(&p));
+    theme.colors.secondary = h(p.control);
+    theme.colors.secondary_foreground = h(p.ink);
+    theme.colors.secondary_hover = h(p.control_hover);
+    theme.colors.secondary_active = h(p.control_hover);
+    theme.colors.button = h(p.control);
+    theme.colors.button_hover = h(p.control_hover);
+    theme.colors.button_active = h(p.control_hover);
+    theme.colors.button_foreground = h(p.ink);
+    theme.colors.button_primary = h(p.accent);
+    theme.colors.button_primary_hover = h(tokens::accent_hover(&p));
+    theme.colors.button_primary_active = h(tokens::accent_pressed(&p));
+    theme.colors.button_primary_foreground = h(p.on_accent);
+    theme.colors.button_secondary = h(p.control);
+    theme.colors.button_secondary_hover = h(p.control_hover);
+    theme.colors.button_secondary_active = h(p.control_hover);
+    theme.colors.button_secondary_foreground = h(p.ink);
+    theme.colors.button_danger = h(p.danger);
+    theme.colors.button_danger_hover = h(p.danger);
+    theme.colors.button_danger_active = h(p.danger);
+    theme.colors.button_danger_foreground = gpui_kit::white();
+    theme.colors.caret = h(p.accent);
+    theme.colors.link = h(p.accent);
+    theme.colors.link_hover = h(tokens::accent_hover(&p));
+    theme.colors.group_box = h(p.layer);
+    theme.colors.list = h(p.card_bg);
+    theme.colors.list_hover = h(p.subtle_hover);
+    theme.colors.list_active = h(p.subtle_hover);
+    theme.colors.list_active_border = h(p.accent);
+    theme.colors.list_even = h(p.layer);
+    theme.colors.list_head = h(p.layer);
+    theme.colors.table = h(p.layer).opacity(0.0);
+    theme.colors.table_head = h(p.layer).opacity(0.0);
+    theme.colors.table_head_foreground = h(p.ink_secondary);
+    theme.colors.table_hover = h(p.subtle_hover);
+    theme.colors.table_even = h(p.layer).opacity(0.0);
+    theme.colors.table_row_border = h(p.divider).opacity(0.0);
+    theme.colors.table_active = h(p.accent).opacity(0.15);
+    theme.colors.table_active_border = h(p.accent).opacity(0.0);
+    // 开关关掉时必须和打开时不同：轨道底用强描边，滑块用副文字。
+    theme.colors.switch = h(p.stroke_strong);
+    theme.colors.switch_thumb = h(p.ink_secondary);
+    theme.colors.tab_foreground = h(p.ink_secondary);
+    theme.colors.tab_active_foreground = h(p.ink);
+    theme.colors.tab_active = h(p.control);
+    theme.colors.tab_bar = h(p.control);
+    theme.colors.tab_bar_segmented = h(tokens::surface(&p));
+    theme.colors.title_bar = h(p.layer).opacity(0.0);
+    theme.colors.title_bar_border = h(p.divider).opacity(0.0);
+    theme.colors.scrollbar = h(p.layer).opacity(0.0);
+    theme.colors.scrollbar_thumb = h(p.stroke_strong);
+    theme.colors.scrollbar_thumb_hover = h(p.ink_tertiary);
+    theme.colors.sidebar = h(p.layer).opacity(0.0);
+    theme.colors.sidebar_border = h(p.divider).opacity(0.0);
+    theme.colors.sidebar_foreground = h(p.ink);
+    theme.colors.sidebar_primary = h(p.subtle_hover);
+    theme.colors.sidebar_primary_foreground = h(p.ink);
+    theme.colors.sidebar_accent = h(p.accent);
+    theme.colors.sidebar_accent_foreground = h(p.on_accent);
+    // 关闭按钮悬停：Windows 红底白字，两种模式一致。
+    theme.colors.danger = h(p.danger);
+    theme.colors.danger_hover = h(gpui_kit::rgb(0xC4_2B_1C));
+    theme.colors.danger_active = h(gpui_kit::rgb(0xC4_2B_1C)).opacity(0.9);
+    theme.colors.danger_foreground = gpui_kit::white();
+    theme.colors.overlay = h(p.window_bg).opacity(0.28);
+    theme.radius = px(RADIUS);
+    theme.radius_lg = px(RADIUS_CARD);
+    theme.font_size = px(TEXT_SIZE);
+    theme.tokens = theme.colors.into();
+    Theme::sync_base(cx);
+}
+
+/// 字族回退只建一次。
+fn fallbacks() -> FontFallbacks {
+    static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
+    FALLBACKS
+        .get_or_init(|| {
+            let list = FONT_FALLBACKS.iter().map(|name| name.to_string()).collect();
+            FontFallbacks::from_fonts(list)
+        })
+        .clone()
+}
+
+/// 注册窗口根节点的表现层插件：字体回退，以及 Mica 下透明根背景。
+pub fn install_surface(cx: &mut App) {
+    Root::register_plugin(cx, |_, _| PanelSurface);
+}
+
+struct PanelSurface;
+
+impl Render for PanelSurface {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl RootPlugin for PanelSurface {
+    fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, _cx: &mut App) {
+        surface.text_style().font_fallbacks = Some(fallbacks());
+        if win::mica_supported() {
+            // 根节点默认铺主题背景；Mica 下必须让出这一层。
+            surface
+                .style()
+                .refine(&StyleRefinement::default().bg(transparent_black()));
+        }
+    }
 }

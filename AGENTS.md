@@ -170,5 +170,9 @@ cmd /c tools\hr-manager\build.cmd :: build\hr-manager.exe            (Rust + gpu
   共享状态集中在 `state.rs::Core`，窗口与控件只在主线程碰，后台线程与托盘回推一律走
   `UserEvent` 通道。
 - 面板由 `src/ui/` 直接编译进 exe：`mod.rs` 是实体与布局、`actions.rs` 是慢动作线程、
-  `palette.rs` 是 MD3 暗色令牌、`theme.rs` 把令牌映射成 gpui-kit 语义 token，改界面只改
-  那里。UI 文案一律朴实短句，**不用括号夹注**——要补充说明就另起短句或放副文本。
+  `tokens.rs` 是 WinUI（Fluent 2）浅/深两套产品令牌、`theme.rs` 把令牌灌进 gpui-kit
+  语义 token 并接管窗口根背景（Mica）、`title_row.rs` 是自绘标题行、
+  `toggle.rs` 是自绘 WinUI ToggleSwitch，改界面只改那里。深浅色跟随系统
+  `AppsUseLightTheme`，Mica 只在 Windows 11 22H2 起且系统开着透明效果时启用
+  （`HR_MANAGER_OPAQUE_WINDOW=1` 可强制退回不透明）。UI 文案一律朴实短句，
+  **不用括号夹注**——要补充说明就另起短句或放副文本。

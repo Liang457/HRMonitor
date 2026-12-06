@@ -1,27 +1,26 @@
-//! gpui-kit 原生面板：结构与配色对应原 Material Theme Builder 导出令牌。
+//! gpui-kit 原生面板：WinUI（Fluent 2）外壳与配色。
 //!
 //! 面板不再有页面脚本与 IPC。所有数据由面板自己读（配置、共享内存、注册表），
 //! 所有动作直接调用 [`actions`] 里的函数；托盘与后台线程通过
 //! [`crate::state::UserEvent`] 驱动界面刷新。
 
 pub mod actions;
-pub mod palette;
 pub mod theme;
+pub mod title_row;
+pub mod toggle;
+pub mod tokens;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{
-    h_flex, v_flex, Disableable as _, Sizable as _, Theme, ThemeMode, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -30,15 +29,15 @@ use crate::daemon_ctl as ctl;
 use crate::scan_job::ScanEvent;
 use crate::shared_mem;
 use crate::state::{Core, ScanReport};
+use crate::ui::toggle::FluentToggle;
+use crate::ui::tokens::{
+    Palette, BPM_SIZE, PAGE_SIZE, RADIUS, RADIUS_CARD, SECTION_SIZE, SMALL_SIZE, TEXT_SIZE,
+};
 
-use palette::Palette;
-
-/// 顶栏爱心，暗色 primary 直接写进 SVG。
-const HEART_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#FFB2B7" d="M16 29C9 23 2 17.5 2 10.8 2 6 5.6 3 9.6 3c2.6 0 5 1.3 6.4 3.6C17.4 4.3 19.8 3 22.4 3 26.4 3 30 6 30 10.8c0 6.7-7 12.2-14 18.2z"/></svg>"##;
-
-/// 配置表单里的一项：控件类型、说明与副文案。
+/// 配置表单里的一项：图标、控件类型、说明与副文案。
 struct FieldUi {
     key: &'static str,
+    icon: IconName,
     bool_switch: bool,
     desc: &'static str,
     sub: &'static str,
@@ -48,54 +47,63 @@ struct FieldUi {
 const FIELDS_UI: [FieldUi; 9] = [
     FieldUi {
         key: "demo",
+        icon: IconName::Play,
         bool_switch: true,
         desc: "模拟心率源",
-        sub: "不用手表，心率在 60 到 180 间随机变化",
+        sub: "不用手表，心率在 60 到 180 之间随机变化",
     },
     FieldUi {
         key: "address",
+        icon: IconName::Network,
         bool_switch: false,
         desc: "手表 MAC",
         sub: "留空则不连接",
     },
     FieldUi {
         key: "scan_timeout",
+        icon: IconName::Search,
         bool_switch: false,
         desc: "扫描超时",
-        sub: "毫秒",
+        sub: "毫秒，扫描多久放弃",
     },
     FieldUi {
         key: "backoff_min",
+        icon: IconName::RefreshCw,
         bool_switch: false,
         desc: "重连退避下限",
-        sub: "秒",
+        sub: "秒，重连失败后的起始等待",
     },
     FieldUi {
         key: "backoff_max",
+        icon: IconName::RefreshCw,
         bool_switch: false,
         desc: "重连退避上限",
         sub: "秒，不小于下限",
     },
     FieldUi {
         key: "timeout",
+        icon: IconName::HeartOff,
         bool_switch: false,
         desc: "数据超时",
         sub: "毫秒，超时后显示 --",
     },
     FieldUi {
         key: "refresh",
+        icon: IconName::RefreshCw,
         bool_switch: false,
         desc: "刷新周期",
-        sub: "毫秒",
+        sub: "毫秒，多久更新一次",
     },
     FieldUi {
         key: "log_kb",
+        icon: IconName::FileText,
         bool_switch: false,
         desc: "日志文件上限",
-        sub: "KB",
+        sub: "KB，超过后轮转日志",
     },
     FieldUi {
         key: "debug",
+        icon: IconName::SquareTerminal,
         bool_switch: true,
         desc: "日志打印每条心率",
         sub: "仅排查时开启",
@@ -189,6 +197,8 @@ pub struct Panel {
     probing: HashSet<String>,
 
     inputs: BTreeMap<&'static str, Entity<InputState>>,
+    /// 当前聚焦的配置输入框。用来画 WinUI 的强调色描边和 2px 底边线。
+    focused_input: Option<&'static str>,
     demo: bool,
     debug: bool,
     form_error: String,
@@ -234,6 +244,7 @@ impl Panel {
             devices: Vec::new(),
             probing: HashSet::new(),
             inputs,
+            focused_input: None,
             demo: false,
             debug: false,
             form_error: String::new(),
@@ -252,9 +263,34 @@ impl Panel {
             _subs: Vec::new(),
         };
         panel.load_integrations(window, cx);
+        panel.subscribe_inputs(cx);
         panel.reload_form(window, cx);
         panel.refresh_status();
         panel
+    }
+
+    /// 订阅配置输入框的聚焦/失焦，用来切换 WinUI 的强调色描边。
+    fn subscribe_inputs(&mut self, cx: &mut Context<Self>) {
+        for f in &FIELDS_UI {
+            let Some(input) = self.inputs.get(f.key).cloned() else {
+                continue;
+            };
+            let key = f.key;
+            let sub = cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+                let focused = match ev {
+                    InputEvent::Focus => true,
+                    InputEvent::Blur => false,
+                    _ => return,
+                };
+                if focused {
+                    this.focused_input = Some(key);
+                } else if this.focused_input == Some(key) {
+                    this.focused_input = None;
+                }
+                cx.notify();
+            });
+            self._subs.push(sub);
+        }
     }
 
     /// 重新读取状态与元信息。由界面事件循环在收到 `UserEvent::Refresh` 时调用。
@@ -683,19 +719,15 @@ impl Panel {
     // ---------- 通用组件 ----------
 
     fn chip(&self, p: &Palette, text: &str, ok: bool) -> AnyElement {
-        let (color, border) = if ok {
-            (p.ok, with_alpha(p.ok, 0.45))
-        } else {
-            (p.warn, with_alpha(p.warn, 0.45))
-        };
+        // WinUI 徽标：同色 12% 底，无描边，8×2 内边距。
+        let color = if ok { p.success } else { p.caution };
         h_flex()
-            .h(px(30.))
-            .px(px(14.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(border)
+            .px(px(8.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS))
+            .bg(with_alpha(color, 0.12))
             .items_center()
-            .text_size(px(12.5))
+            .text_size(px(SMALL_SIZE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
             .child(text.to_string())
@@ -711,21 +743,23 @@ impl Panel {
     ) -> AnyElement {
         v_flex()
             .w_full()
-            .p(px(16.))
-            .rounded(px(12.))
-            .bg(p.surfaceContainerLow)
-            .shadow_sm()
+            .p(px(16.0))
+            .rounded(px(RADIUS_CARD))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.card_stroke)
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(8.))
-                    .mb(px(12.))
+                    .gap(px(8.0))
+                    .mb(px(12.0))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(15.))
+                            .font_family(theme::display_family())
+                            .text_size(px(SECTION_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.onSurface)
+                            .text_color(p.ink)
                             .child(title.to_string()),
                     )
                     .when_some(actions, |this, actions| this.child(actions)),
@@ -739,12 +773,12 @@ impl Panel {
             .w_full()
             .flex_wrap()
             .items_center()
-            .rounded(px(12.))
-            .bg(p.tertiaryContainer)
-            .text_color(p.onTertiaryContainer)
-            .px(px(16.))
-            .py(px(12.))
-            .text_size(px(12.5))
+            .rounded(px(RADIUS))
+            .bg(p.caution_bg)
+            .text_color(p.caution)
+            .px(px(16.0))
+            .py(px(12.0))
+            .text_size(px(SMALL_SIZE))
             .children(parts)
             .into_any_element()
     }
@@ -764,9 +798,102 @@ impl Panel {
             .into_any_element()
     }
 
-    // ---------- 顶栏 ----------
+    // ---------- 外壳 ----------
 
-    fn header(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn nav(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let items = [
+            ("心率与连接", IconName::Heart),
+            ("配置", IconName::Settings),
+            ("插件", IconName::Puzzle),
+        ];
+        let mut column = v_flex()
+            .w(px(208.0))
+            .h_full()
+            .flex_shrink_0()
+            .p(px(8.0))
+            .gap(px(2.0));
+        for (ix, (label, icon)) in items.into_iter().enumerate() {
+            let selected = self.tab == ix;
+            let color = if selected { p.ink } else { p.ink_secondary };
+            let icon_color = if selected { p.accent } else { p.ink_secondary };
+            let mut item = h_flex()
+                .id(("nav", ix))
+                .relative()
+                .w_full()
+                .h(px(36.0))
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(12.0))
+                .pl(px(16.0))
+                .pr(px(8.0))
+                .rounded(px(RADIUS))
+                .cursor_pointer()
+                .hover(move |style| style.bg(p.subtle_hover))
+                .child(Icon::new(icon).size(px(16.0)).text_color(icon_color))
+                .child(
+                    div()
+                        .text_size(px(TEXT_SIZE))
+                        .text_color(color)
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = ix;
+                    cx.notify();
+                }));
+            if selected {
+                item = item.bg(p.subtle_hover).child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(10.0))
+                        .w(px(3.0))
+                        .h(px(16.0))
+                        .rounded(px(1.5))
+                        .bg(p.accent),
+                );
+            }
+            column = column.child(item);
+        }
+        column.into_any_element()
+    }
+
+    fn page_header(
+        &self,
+        p: &Palette,
+        title: &str,
+        description: &str,
+        actions: Option<AnyElement>,
+    ) -> AnyElement {
+        h_flex()
+            .w_full()
+            .items_end()
+            .justify_between()
+            .gap(px(16.0))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .font_family(theme::display_family())
+                            .text_size(px(PAGE_SIZE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(SMALL_SIZE))
+                            .text_color(p.ink_secondary)
+                            .child(description.to_string()),
+                    ),
+            )
+            .when_some(actions, |this, actions| this.child(actions))
+            .into_any_element()
+    }
+
+    fn daemon_actions(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let running = self.status.daemon;
         let checked = self
             .daemon_pending
@@ -774,42 +901,27 @@ impl Panel {
             .unwrap_or(running);
 
         h_flex()
-            .w_full()
-            .gap(px(10.))
-            .px(px(18.))
-            .pt(px(12.))
-            .pb(px(10.))
-            // gpui 的 svg 只在设了 text_color 时才绘制（它按 alpha 掩模上色），
-            // 少了颜色整块图标就是空白，不是尺寸问题。
-            .child(svg().data(HEART_SVG).size(px(26.)).flex_none().text_color(p.primary))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.onSurface)
-                    .child("BLE 心率"),
-            )
+            .gap(px(10.0))
+            .items_center()
             .child(self.chip(p, if running { "运行中" } else { "未运行" }, running))
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .text_color(p.onSurfaceVariant)
+                    .text_size(px(SMALL_SIZE))
+                    .text_color(p.ink_secondary)
                     .child("hr-daemon"),
             )
             .child(
-                Switch::new("daemon")
+                FluentToggle::new("daemon")
                     .checked(checked)
                     .disabled(self.scanning)
-                    .accessibility_label("启动或停止 hr-daemon")
-                    .on_click(cx.listener(|this, target, _, cx| {
+                    .on_change(cx.listener(|this, target, _window, cx| {
                         this.toggle_daemon(*target, cx);
                     })),
             )
             .into_any_element()
     }
 
-    // ---------- 标签一：心率与连接 ----------
+    // ---------- 页一：心率与连接 ----------
 
     fn tab_heart(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let body = self.status_card_body(p);
@@ -829,13 +941,13 @@ impl Panel {
             }))
             .into_any_element();
         let status_actions = h_flex()
-            .gap(px(8.))
+            .gap(px(8.0))
             .child(restart)
             .child(logs)
             .into_any_element();
 
         let scan_body = self.scan_card_body(p, cx);
-        let mut col = v_flex().w_full().gap(px(14.));
+        let mut col = v_flex().w_full().gap(px(16.0));
         if !self.status.daemon {
             col = col.child(self.banner(
                 p,
@@ -854,19 +966,19 @@ impl Panel {
         } else {
             "--".to_string()
         };
-        let bpm_color = if live { p.primary } else { p.onSurfaceVariant };
+        let bpm_color = if live { p.accent } else { p.ink_tertiary };
 
         let mut sub = h_flex()
             .flex_wrap()
             .items_center()
-            .text_size(px(13.))
-            .text_color(p.onSurfaceVariant);
+            .text_size(px(SMALL_SIZE))
+            .text_color(p.ink_secondary);
         if !self.status.device.is_empty() {
             sub = sub
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.onSurface)
+                        .text_color(p.ink)
                         .child(self.status.device.clone()),
                 )
                 .child(div().child(" · "));
@@ -878,24 +990,25 @@ impl Panel {
 
         v_flex()
             .w_full()
-            .gap(px(4.))
+            .gap(px(4.0))
             .child(
                 h_flex()
                     .items_end()
-                    .gap(px(6.))
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(58.))
+                            .font_family(theme::display_family())
+                            .text_size(px(BPM_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(61.))
+                            .line_height(px(BPM_SIZE + 4.0))
                             .text_color(bpm_color)
                             .child(bpm_text),
                     )
                     .when(live, |this| {
                         this.child(
                             div()
-                                .pb(px(8.))
-                                .text_size(px(16.))
+                                .pb(px(10.0))
+                                .text_size(px(16.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(bpm_color)
                                 .child("bpm"),
@@ -911,19 +1024,19 @@ impl Panel {
             .w_full()
             .flex_wrap()
             .items_center()
-            .mb(px(12.))
-            .text_size(px(12.5))
-            .text_color(p.onSurfaceVariant)
+            .mb(px(12.0))
+            .text_size(px(SMALL_SIZE))
+            .text_color(p.ink_secondary)
             .child(div().child("手表打开"))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.onSurface)
+                    .text_color(p.ink)
                     .child("心率广播"),
             )
             .child(div().child("页面并保持亮屏。扫描会先停止 daemon，选定手表后自动恢复。"));
 
-        let mut buttons = h_flex().gap(px(8.)).child(
+        let mut buttons = h_flex().gap(px(8.0)).child(
             Button::new("btn-scan")
                 .primary()
                 .label("扫描 10 秒")
@@ -960,21 +1073,21 @@ impl Panel {
                 this.child(
                     v_flex()
                         .w_full()
-                        .mt(px(12.))
+                        .mt(px(12.0))
                         .child(Progress::new("scan").loading(true)),
                 )
             })
             .child(
                 div()
                     .w_full()
-                    .mt(px(10.))
-                    .min_h(px(18.))
-                    .text_size(px(12.5))
-                    .text_color(p.warn)
+                    .mt(px(10.0))
+                    .min_h(px(18.0))
+                    .text_size(px(SMALL_SIZE))
+                    .text_color(p.caution)
                     .child(self.scan_status.clone()),
             );
         if !rows.is_empty() {
-            body = body.child(v_flex().w_full().mt(px(12.)).gap(px(6.)).children(rows));
+            body = body.child(v_flex().w_full().mt(px(12.0)).gap(px(4.0)).children(rows));
         }
         body.into_any_element()
     }
@@ -994,46 +1107,34 @@ impl Panel {
             d.mac.clone()
         };
 
-        let fg = if is_current {
-            p.onPrimaryContainer
-        } else {
-            p.onSurface
-        };
-        let sub_fg = if is_current {
-            p.onPrimaryContainer
-        } else {
-            p.onSurfaceVariant
-        };
+        let fg = if is_current { p.accent } else { p.ink };
+        let sub_fg = p.ink_secondary;
         let bg = if is_current {
-            p.primaryContainer
+            p.subtle_hover
         } else {
-            p.surfaceContainerHigh
+            p.control
         };
-        let hover = if is_current {
-            p.primaryContainer
-        } else {
-            blend(p.surfaceContainerHigh, p.primary, 0.06)
-        };
+        let hover = p.subtle_hover;
 
         let mut row = h_flex()
             .id(("dev", ix))
             .w_full()
-            .gap(px(10.))
+            .gap(px(10.0))
             .items_center()
-            .px(px(18.))
-            .py(px(9.))
-            .rounded(px(24.))
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(RADIUS))
             .bg(bg)
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
-                    .gap(px(1.))
+                    .min_w(px(0.0))
+                    .gap(px(1.0))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(13.0))
                             .font_weight(if is_current {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1048,7 +1149,7 @@ impl Panel {
                     .child(
                         div()
                             .font_family("Consolas")
-                            .text_size(px(11.5))
+                            .text_size(px(11.0))
                             .text_color(sub_fg)
                             .child(sub),
                     ),
@@ -1058,42 +1159,33 @@ impl Panel {
             if bpm >= 0 {
                 row = row.child(
                     div()
-                        .px(px(10.))
-                        .py(px(3.))
-                        .rounded(px(999.))
-                        .bg(p.tertiaryContainer)
-                        .text_size(px(11.5))
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .rounded(px(RADIUS))
+                        .bg(p.control_hover)
+                        .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if is_current {
-                            p.onPrimaryContainer
-                        } else {
-                            p.onTertiaryContainer
-                        })
+                        .text_color(p.ink)
                         .child(format!("{} bpm", bpm)),
                 );
             } else {
                 row = row.child(
                     div()
-                        .px(px(10.))
-                        .py(px(3.))
-                        .rounded(px(999.))
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .rounded(px(RADIUS))
                         .border_1()
-                        .border_color(p.outlineVariant)
-                        .text_size(px(11.5))
+                        .border_color(p.stroke)
+                        .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.outline)
+                        .text_color(p.ink_tertiary)
                         .child("无心率"),
                 );
             }
         }
 
         if is_current {
-            row = row.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(p.onPrimaryContainer)
-                    .child("当前"),
-            );
+            row = row.child(div().text_size(px(11.0)).text_color(p.accent).child("当前"));
         }
 
         let mac = d.mac.clone();
@@ -1103,26 +1195,40 @@ impl Panel {
         .into_any_element()
     }
 
-    // ---------- 标签二：配置 ----------
+    // ---------- 页二：配置 ----------
 
     fn tab_config(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let mut fields = v_flex().w_full().gap(px(14.));
-        for f in &FIELDS_UI {
-            fields = fields.child(self.field_row(f, p, cx));
+        // 整页只有一张设置卡片：字段行之间用 1px 分隔线，卡片里不再写标题。
+        let mut rows = v_flex().w_full();
+        for (ix, f) in FIELDS_UI.iter().enumerate() {
+            if ix > 0 {
+                rows = rows.child(div().w_full().h(px(1.0)).bg(p.divider));
+            }
+            rows = rows.child(self.field_row(f, p, cx));
         }
-        let mut body = fields;
-        if !self.form_error.is_empty() {
-            body = body.child(
-                div()
-                    .mt(px(4.))
-                    .text_size(px(12.))
-                    .text_color(p.error)
-                    .child(self.form_error.clone()),
-            );
-        }
+        rows = rows.child(div().w_full().h(px(1.0)).bg(p.divider));
+        rows = rows.child(Self::setting_row(
+            p,
+            IconName::Play,
+            "开机自启",
+            "登录后只在托盘运行，不弹面板",
+            FluentToggle::new("autostart")
+                .checked(self.autostart)
+                .on_change(cx.listener(|this, checked, _window, cx| {
+                    match actions::set_autostart(*checked) {
+                        Ok(()) => this.autostart = *checked,
+                        Err(e) => this.toast(format!("失败：{}", e)),
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ));
 
         let save = Button::new("btn-save")
             .secondary()
+            .border_1()
+            .border_color(p.stroke)
+            .rounded(px(RADIUS))
             .label("保存")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.save_form(cx);
@@ -1130,6 +1236,7 @@ impl Panel {
             }));
         let save_restart = Button::new("btn-save-restart")
             .primary()
+            .rounded(px(RADIUS))
             .label("保存并重启 daemon")
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.save_form(cx) {
@@ -1138,153 +1245,173 @@ impl Panel {
                 cx.notify();
             }));
         let reset = Button::new("btn-reset")
-            .outline()
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(p.outline.into())
-                    .foreground(p.error.into())
-                    .hover_foreground(p.error.into()),
-            )
+            .secondary()
+            .border_1()
+            .border_color(p.stroke)
+            .rounded(px(RADIUS))
             .label("恢复默认")
             .on_click(cx.listener(|this, _, window, cx| this.confirm_reset(window, cx)));
-        body = body.child(
+
+        let mut page = v_flex().w_full().gap(px(16.0));
+        if self.old_task {
+            page = page.child(self.banner(
+                p,
+                vec![
+                    div()
+                        .child("检测到旧版计划任务 HuaweiHRDaemon，开机时会直接启动 daemon。运行 ")
+                        .into_any_element(),
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("scripts\\uninstall-task.ps1")
+                        .into_any_element(),
+                    div().child(" 删除它，改用开机自启。").into_any_element(),
+                ],
+            ));
+        }
+        page = page.child(
+            v_flex()
+                .w_full()
+                .rounded(px(RADIUS_CARD))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.card_stroke)
+                .overflow_hidden()
+                .child(rows),
+        );
+        if !self.form_error.is_empty() {
+            page = page.child(
+                div()
+                    .text_size(px(SMALL_SIZE))
+                    .text_color(p.danger)
+                    .child(self.form_error.clone()),
+            );
+        }
+        page.child(
             h_flex()
                 .w_full()
-                .gap(px(8.))
-                .mt(px(14.))
+                .justify_end()
+                .gap(px(8.0))
                 .child(save)
                 .child(save_restart)
                 .child(reset),
-        );
+        )
+        .into_any_element()
+    }
 
-        let config_card = self.card(p, "配置", None, body.into_any_element());
-
-        // 高级卡片
-        let mut adv = v_flex().w_full().gap(px(14.));
-        if self.old_task {
-            adv = adv.child(self.banner(
-                p,
-                vec![
-                        div()
-                            .child(
-                                "检测到旧版计划任务 HuaweiHRDaemon，开机时会直接启动 daemon。运行 ",
-                            )
-                            .into_any_element(),
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("scripts\\uninstall-task.ps1")
-                            .into_any_element(),
-                        div().child(" 删除它，改用开机自启。").into_any_element(),
-                    ],
-            ));
-        }
-        adv = adv.child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(p.onSurface)
-                                .child("开机自启"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.onSurfaceVariant)
-                                .child("登录后只在托盘运行，不弹面板"),
-                        ),
-                )
-                .child(
-                    Switch::new("autostart")
-                        .checked(self.autostart)
-                        .accessibility_label("开机自启")
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            match actions::set_autostart(*checked) {
-                                Ok(()) => this.autostart = *checked,
-                                Err(e) => this.toast(format!("失败：{}", e)),
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
-        let advanced = self.card(p, "高级", None, adv.into_any_element());
-
-        v_flex()
+    /// 设置卡片里的一行：左图标与两行说明，右侧控件。行高 64。
+    fn setting_row(
+        p: &Palette,
+        icon: IconName,
+        title: &str,
+        sub: &str,
+        control: AnyElement,
+    ) -> AnyElement {
+        h_flex()
             .w_full()
-            .gap(px(14.))
-            .child(config_card)
-            .child(advanced)
+            .h(px(64.0))
+            .px(px(16.0))
+            .gap(px(12.0))
+            .items_center()
+            .child(
+                Icon::new(icon)
+                    .size(px(16.0))
+                    .flex_none()
+                    .text_color(p.ink_secondary),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_SIZE))
+                            .text_color(p.ink)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(SMALL_SIZE))
+                            .text_color(p.ink_secondary)
+                            .child(sub.to_string()),
+                    ),
+            )
+            .child(control)
+            .into_any_element()
+    }
+
+    /// WinUI TextBox：32 高、4 圆角、control 面加 1px 描边；聚焦换强调色并叠 2px 底边线。
+    fn text_field(&self, input: &Entity<InputState>, key: &'static str, p: &Palette) -> AnyElement {
+        let focused = self.focused_input == Some(key);
+        let border = if focused { p.accent } else { p.stroke };
+        div()
+            .relative()
+            .w(px(220.0))
+            .h(px(32.0))
+            .flex_none()
+            .rounded(px(RADIUS))
+            .bg(p.control)
+            .child(
+                // 描边和底边线画在输入框下面一层，不占布局高度，也不挡点击。
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(border),
+            )
+            .when(focused, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .h(px(2.0))
+                        .bg(p.accent),
+                )
+            })
+            .child(
+                Input::new(input)
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .w_full()
+                    .px(px(10.0))
+                    .text_size(px(TEXT_SIZE))
+                    .text_color(p.ink),
+            )
             .into_any_element()
     }
 
     fn field_row(&mut self, f: &FieldUi, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        if f.bool_switch {
+        let control = if f.bool_switch {
             let checked = if f.key == "demo" {
                 self.demo
             } else {
                 self.debug
             };
             let key = f.key;
-            return h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(p.onSurface)
-                                .child(f.desc),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.onSurfaceVariant)
-                                .child(f.sub),
-                        ),
-                )
-                .child(Switch::new(key).checked(checked).on_click(cx.listener(
-                    move |this, checked, _, cx| {
-                        if key == "demo" {
-                            this.demo = *checked;
-                        } else {
-                            this.debug = *checked;
-                        }
-                        cx.notify();
-                    },
-                )))
-                .into_any_element();
-        }
-
-        let input = self.inputs.get(f.key).cloned();
-        let mut row = v_flex().w_full().gap(px(6.)).child(
-            div()
-                .text_size(px(12.5))
-                .text_color(p.onSurfaceVariant)
-                .child(f.desc),
-        );
-        if let Some(input) = input {
-            row = row.child(div().w_full().child(Input::new(&input)));
-        }
-        row.child(
-            div()
-                .text_size(px(12.))
-                .text_color(p.onSurfaceVariant)
-                .child(f.sub),
-        )
-        .into_any_element()
+            FluentToggle::new(key)
+                .checked(checked)
+                .on_change(cx.listener(move |this, checked, _window, cx| {
+                    if key == "demo" {
+                        this.demo = *checked;
+                    } else {
+                        this.debug = *checked;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            match self.inputs.get(f.key).cloned() {
+                Some(input) => self.text_field(&input, f.key, p),
+                None => div().into_any_element(),
+            }
+        };
+        Self::setting_row(p, f.icon, f.desc, f.sub, control)
     }
 
-    // ---------- 标签三：插件 ----------
+    // ---------- 页三：插件 ----------
 
     fn tab_plugins(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let open = Button::new("btn-open-plugins")
@@ -1299,10 +1426,10 @@ impl Panel {
             }))
             .into_any_element();
 
-        let mut list = v_flex().w_full().gap(px(12.)).child(
+        let mut list = v_flex().w_full().gap(px(12.0)).child(
             div()
-                .text_size(px(12.5))
-                .text_color(p.onSurfaceVariant)
+                .text_size(px(SMALL_SIZE))
+                .text_color(p.ink_secondary)
                 .child("插件在本程序的 plugins 目录，复制 DLL 到宿主的插件目录后重启宿主。"),
         );
         for ix in 0..self.integrations.len() {
@@ -1317,21 +1444,23 @@ impl Panel {
         match item {
             IntegItem::Err { file, error } => v_flex()
                 .w_full()
-                .p(px(16.))
-                .rounded(px(12.))
-                .bg(p.surfaceContainer)
+                .p(px(16.0))
+                .rounded(px(RADIUS_CARD))
+                .bg(p.control)
+                .border_1()
+                .border_color(p.card_stroke)
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(px(TEXT_SIZE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.onSurface)
+                        .text_color(p.ink)
                         .child(file),
                 )
                 .child(
                     div()
-                        .mt(px(8.))
-                        .text_size(px(12.))
-                        .text_color(p.error)
+                        .mt(px(8.0))
+                        .text_size(px(SMALL_SIZE))
+                        .text_color(p.danger)
                         .child(format!("解析失败：{}", error)),
                 )
                 .into_any_element(),
@@ -1347,23 +1476,23 @@ impl Panel {
                 let steps_el =
                     v_flex()
                         .w_full()
-                        .gap(px(3.))
+                        .gap(px(3.0))
                         .children(steps.iter().enumerate().map(|(n, step)| {
                             h_flex()
                                 .items_start()
                                 .child(
                                     div()
-                                        .w(px(18.))
-                                        .text_size(px(12.5))
+                                        .w(px(18.0))
+                                        .text_size(px(SMALL_SIZE))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.primary)
+                                        .text_color(p.accent)
                                         .child(format!("{}.", n + 1)),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
-                                        .text_size(px(12.5))
-                                        .text_color(p.onSurfaceVariant)
+                                        .text_size(px(SMALL_SIZE))
+                                        .text_color(p.ink_secondary)
                                         .child(step.clone()),
                                 )
                         }));
@@ -1382,21 +1511,23 @@ impl Panel {
 
                 let mut block = v_flex()
                     .w_full()
-                    .p(px(16.))
-                    .rounded(px(12.))
-                    .bg(p.surfaceContainer)
+                    .p(px(16.0))
+                    .rounded(px(RADIUS_CARD))
+                    .bg(p.control)
+                    .border_1()
+                    .border_color(p.card_stroke)
                     .child(
                         h_flex()
                             .w_full()
-                            .gap(px(10.))
-                            .mb(px(10.))
+                            .gap(px(10.0))
+                            .mb(px(10.0))
                             .items_center()
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(15.))
+                                    .text_size(px(TEXT_SIZE))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.onSurface)
+                                    .text_color(p.ink)
                                     .child(name),
                             )
                             .child(self.chip(
@@ -1410,34 +1541,34 @@ impl Panel {
                             )),
                     );
                 if !steps.is_empty() {
-                    block = block.child(steps_el).child(div().h(px(6.)));
+                    block = block.child(steps_el).child(div().h(px(6.0)));
                 }
                 if let Some(input) = input {
                     block = block
                         .child(
                             v_flex()
                                 .w_full()
-                                .mt(px(14.))
+                                .mt(px(14.0))
                                 .child(div().w_full().child(Input::new(&input))),
                         )
                         .child(
                             div()
-                                .mt(px(4.))
-                                .text_size(px(12.))
-                                .text_color(p.onSurfaceVariant)
+                                .mt(px(4.0))
+                                .text_size(px(SMALL_SIZE))
+                                .text_color(p.ink_secondary)
                                 .child("留空自动探测"),
                         );
                 }
-                block = block.child(h_flex().mt(px(12.)).child(open_host));
+                block = block.child(h_flex().mt(px(12.0)).child(open_host));
                 if !note.is_empty() {
                     block = block.child(
                         div()
-                            .mt(px(12.))
-                            .pt(px(10.))
+                            .mt(px(12.0))
+                            .pt(px(10.0))
                             .border_t_1()
-                            .border_color(p.outlineVariant)
-                            .text_size(px(11.5))
-                            .text_color(p.outline)
+                            .border_color(p.divider)
+                            .text_size(px(11.0))
+                            .text_color(p.ink_tertiary)
                             .child(note),
                     );
                 }
@@ -1457,9 +1588,9 @@ impl Panel {
         line.push_str(&format!(" · daemon {}", self.daemon_exe));
         div()
             .w_full()
-            .mt(px(8.))
-            .text_size(px(11.))
-            .text_color(p.outline)
+            .mt(px(8.0))
+            .text_size(px(11.0))
+            .text_color(p.ink_tertiary)
             .text_center()
             .child(line)
             .into_any_element()
@@ -1468,18 +1599,20 @@ impl Panel {
     fn toast_stack(&self, p: &Palette) -> AnyElement {
         v_flex()
             .absolute()
-            .left(px(16.))
-            .bottom(px(16.))
-            .gap(px(8.))
-            .w(px(360.))
+            .left(px(16.0))
+            .bottom(px(16.0))
+            .gap(px(8.0))
+            .w(px(360.0))
             .children(self.toasts.iter().map(|(text, _)| {
                 div()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .rounded(px(4.))
-                    .bg(p.inverseSurface)
-                    .text_color(p.inverseOnSurface)
-                    .text_size(px(13.5))
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .rounded(px(RADIUS))
+                    .bg(p.control)
+                    .border_1()
+                    .border_color(p.card_stroke)
+                    .text_color(p.ink)
+                    .text_size(px(13.0))
                     .child(text.clone())
                     .into_any_element()
             }))
@@ -1494,8 +1627,18 @@ impl Render for Panel {
             self.reload_form(window, cx);
         }
 
-        let p = Palette::DARK;
+        let p = Palette::current(cx);
         let tab = self.tab;
+        let (title, description) = match tab {
+            0 => ("心率与连接", "查看实时心率并选择要连接的手表"),
+            1 => ("配置", "daemon 的采集参数，保存后重启生效"),
+            _ => ("插件", "把插件 DLL 接到 Afterburner 与 TrafficMonitor"),
+        };
+        let actions = if tab == 0 {
+            Some(self.daemon_actions(&p, cx))
+        } else {
+            None
+        };
         let body: AnyElement = match tab {
             0 => self.tab_heart(&p, cx),
             1 => self.tab_config(&p, cx),
@@ -1505,44 +1648,32 @@ impl Render for Panel {
         v_flex()
             .relative()
             .size_full()
-            .bg(p.background)
-            .text_color(p.onSurface)
-            .text_size(px(14.))
-            .child(self.header(&p, cx))
+            .text_color(p.ink)
+            .text_size(px(TEXT_SIZE))
+            .child(title_row::title_row(&p, window, cx))
             .child(
-                div()
-                    .w_full()
-                    .px(px(12.))
-                    .border_b_1()
-                    .border_color(p.outlineVariant)
-                    .child(
-                        TabBar::new("tabs")
-                            .underline()
-                            .selected_index(tab)
-                            .on_click(cx.listener(|this, ix, _, cx| {
-                                this.tab = *ix;
-                                cx.notify();
-                            }))
-                            .child(Tab::new().label("心率与连接"))
-                            .child(Tab::new().label("配置"))
-                            .child(Tab::new().label("插件")),
-                    ),
-            )
-            .child(
-                div()
+                h_flex()
                     .flex_1()
-                    .w_full()
-                    .pt(px(20.))
-                    .px(px(24.))
-                    .pb(px(32.))
-                    .overflow_y_scrollbar()
+                    .min_h(px(0.0))
+                    .items_stretch()
+                    .child(self.nav(&p, cx))
                     .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(820.))
-                            .mx_auto()
-                            .child(body)
-                            .child(self.footer(&p)),
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .bg(p.layer)
+                            .overflow_y_scrollbar()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .max_w(px(860.0))
+                                    .p(px(24.0))
+                                    .gap(px(16.0))
+                                    .child(self.page_header(&p, title, description, actions))
+                                    .child(body)
+                                    .child(self.footer(&p)),
+                            ),
                     ),
             )
             .child(self.toast_stack(&p))
@@ -1564,37 +1695,8 @@ fn with_alpha(color: Rgba, a: f32) -> Hsla {
     c
 }
 
-/// 在 sRGB 上按 alpha 混一个颜色，给设备行的 hover 叠色用。
-fn blend(base: Rgba, over: Rgba, a: f32) -> Rgba {
-    Rgba {
-        r: base.r * (1.0 - a) + over.r * a,
-        g: base.g * (1.0 - a) + over.g * a,
-        b: base.b * (1.0 - a) + over.b * a,
-        a: 1.0,
-    }
-}
-
-/// 把全局 gpui-kit 主题切到暗色，并套上 MD3 令牌。
-pub fn apply_theme(cx: &mut App) {
-    let families: Vec<String> = cx
-        .text_system()
-        .all_font_names()
-        .iter()
-        .map(|f| f.to_string())
-        .collect();
-    let font = ["Microsoft YaHei UI", "Noto Sans CJK SC", "Microsoft YaHei"]
-        .iter()
-        .find(|c| families.iter().any(|f| f == *c))
-        .map(|s| s.to_string());
-
-    Theme::change(ThemeMode::Dark, None, cx);
-    Theme::update(cx, |theme| {
-        if let Some(font) = &font {
-            theme.font_family = font.clone().into();
-        }
-        theme.font_size = px(14.);
-        theme.radius = px(8.);
-        theme.radius_lg = px(14.);
-        theme::apply(&mut theme.colors, &Palette::DARK);
-    });
+/// 面板初始化：注册窗口根节点插件，并按系统深浅色先套一套令牌。
+pub fn init(cx: &mut App) {
+    theme::install_surface(cx);
+    theme::apply(theme::system_mode(), None, cx);
 }

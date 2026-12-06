@@ -14,6 +14,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use crate::autostart;
@@ -110,12 +111,14 @@ pub fn run(minimized: bool) -> i32 {
     }
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        // 全部图标都进资源表：默认包只有组件库自用的一小组，导航里的
+        // Puzzle 等图标不在其中，会渲染成空白。
+        .with_assets(gpui_kit::assets::AllAssets)
         // 托盘应用：关掉面板窗口后进程必须继续驻留。
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
-            ui::apply_theme(cx);
+            ui::init(cx);
 
             // 托盘。创建失败不致命：退化为「纯面板」模式，面板关闭即退出。
             let tray_slot: TraySlot = Rc::new(RefCell::new(None));
@@ -217,7 +220,7 @@ pub fn run(minimized: bool) -> i32 {
                         entity.update(app, |panel, cx| panel.tick(cx));
                     }
                     if due_slow {
-                        slow_tasks(&loop_tray, &loop_slot);
+                        slow_tasks(&loop_tray);
                     }
                 });
             })
@@ -239,28 +242,35 @@ fn open_panel(cx: &mut App, core: &Arc<Core>, slot: &PanelSlotRef) {
         return;
     }
 
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(920.), px(720.)), cx)),
-        window_min_size: Some(size(px(760.), px(560.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(PANEL_TITLE.into()),
-            ..Default::default()
-        }),
-        ..Default::default()
+    let mut options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(920.0), px(720.0)), cx)),
+        window_min_size: Some(size(px(760.0), px(560.0))),
+        app_id: Some("HRMonitor.Manager".into()),
+        window_background: if win::mica_supported() {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        ..TitleBar::window_options()
     };
+    // 自绘标题行，但任务栏和 Alt+Tab 仍需要窗口标题。
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some(PANEL_TITLE.into());
+    }
     let core2 = core.clone();
     match gpui_kit::open_window(options, cx, move |window, cx| {
+        // 每次打开面板都重新读系统深浅色，用户切换主题后重开即生效。
+        ui::theme::apply(ui::theme::system_mode(), Some(&mut *window), cx);
         cx.new(|cx| ui::Panel::new(core2, window, cx))
     }) {
         Ok((window, entity)) => {
+            // 圆角是 DWM 的事，gpui 不管；按窗口标题找回 hwnd 再设偏好。
+            win::round_panel_corners(PANEL_TITLE);
             core.set_panel_open(true);
             *slot.borrow_mut() = PanelSlot {
                 entity: Some(entity),
                 window: Some(window),
             };
-            // 面板是暗色主题，标题栏也要跟着暗。窗口刚建好就能按标题找到它；
-            // 每秒的慢任务里再补一次，防止平台延迟建窗时漏掉。
-            win::dark_titlebar(PANEL_TITLE);
         }
         Err(e) => eprintln!("面板打开失败：{}", e),
     }
@@ -335,13 +345,10 @@ fn quit(cx: &mut App, core: &Arc<Core>) {
     cx.quit();
 }
 
-/// 每秒一轮的慢杂务：托盘「开机自启」勾选与注册表对齐、面板深色标题栏兜底。
-fn slow_tasks(tray_slot: &TraySlot, slot: &PanelSlotRef) {
+/// 每秒一轮的慢杂务：托盘「开机自启」勾选与注册表对齐。
+fn slow_tasks(tray_slot: &TraySlot) {
     if let Some(tray) = tray_slot.borrow().as_ref() {
         tray.sync_autostart(autostart::get().is_some());
-    }
-    if slot.borrow().window.is_some() {
-        win::dark_titlebar(PANEL_TITLE);
     }
 }
 
