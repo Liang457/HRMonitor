@@ -23,8 +23,8 @@ fn main() {
     let numeric = (g(0) << 48) | (g(1) << 32) | (g(2) << 16);
 
     let mut res = winresource::WindowsResource::new();
-    // 窗口与任务栏图标：资源 id 1，gpui-pre 的 load_icon() 按这个 id 取窗口类图标，
-    // 资源管理器和快捷方式取的是同一个 ICON 资源。
+    // 窗口与任务栏图标：资源 id 1，gpui 0.3 的 gpui_platform_windows 里 load_icon()
+    // 按这个 id 取窗口类图标，资源管理器和快捷方式取的是同一个 ICON 资源。
     res.set_icon("assets/hr-manager.ico");
     println!("cargo:rerun-if-changed=assets/hr-manager.ico");
     res.set(

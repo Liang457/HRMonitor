@@ -76,6 +76,9 @@ cmd /c tools\hr-manager\build.cmd :: build\hr-manager.exe            (Rust + gpu
   退出）；manager 启动时兜底确保 daemon 在跑（开机自启只拉起 manager，采集由这一下带起
   来），但 daemon 运行中被异常关闭只 toast 提示、**不再自动重启**（非扫描/非主动操作，
   `Core::daemon_stop_expected` 豁免过渡期）；面板右上角开关手动启停。
+  `gpui_kit::open_window` 自 gpui-kit 0.13 起返回 Task（本仓库从 0.12.0 升到 1.1.0），
+  由外层 spawn 任务持有并 await 它，外层 detach；窗口建成前 `PanelSlot` 为空，靠
+  `Core::panel_opening` 防重入。
   面板关闭即整体销毁窗口，托盘进程本身保留；但销毁窗口**不等于**进程内存回落，
   gpui 运行时初始化过的页会一直驻留（实测面板关着仍 66 MB），要靠 `win::trim_process_memory`
   主动归还。面板连续不可见满 5 分钟也按关闭处理：不可见 = 没有面板窗口，或 gpui 的

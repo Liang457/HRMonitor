@@ -37,6 +37,9 @@ pub struct Core {
     pub tx: Sender<UserEvent>,
     /// 面板当前开没开（状态轮询线程据此决定要不要推刷新）
     pub panel_open: AtomicBool,
+    /// 面板开窗任务在途（窗口还没建成）。open_panel 异步开窗期间再次被调用
+    /// （托盘连点、单实例信号连发）就靠它挡住，不会开出第二个面板。
+    pub panel_opening: AtomicBool,
     /// display.timeout_ms 的缓存（读配置时刷新），面板算 effective bpm 用
     pub timeout_ms: AtomicU32,
     /// 扫描线程正在跑
@@ -67,6 +70,7 @@ impl Core {
         Arc::new(Core {
             tx,
             panel_open: AtomicBool::new(false),
+            panel_opening: AtomicBool::new(false),
             timeout_ms: AtomicU32::new(15_000),
             scan_running: AtomicBool::new(false),
             scan_stop: AtomicBool::new(false),
@@ -94,5 +98,9 @@ impl Core {
 
     pub fn set_panel_open(&self, open: bool) {
         self.panel_open.store(open, Ordering::SeqCst);
+    }
+
+    pub fn set_panel_opening(&self, opening: bool) {
+        self.panel_opening.store(opening, Ordering::SeqCst);
     }
 }

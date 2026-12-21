@@ -1,6 +1,6 @@
 [package]
 name = "hr-manager"
-version = "1.5.2"
+version = "1.6.0"
 edition = "2021"
 description = "管理器：BLE 心率 → TrafficMonitor + Afterburner OSD（托盘 + 原生面板 + CLI）"
 license = "AGPL-3.0-or-later"
@@ -14,14 +14,14 @@ name = "hr-manager"
 path = "src/main.rs"
 
 [dependencies]
-tray-icon = "0.26.1"
+tray-icon = "0.28.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # gpui 的 Windows 后端要在 Windows 宿主上用 SDK 的工具链构建；Linux 上只能
 # cargo check（release 构建会卡在着色器生成，见 README 构建段）。
 [target.'cfg(windows)'.dependencies]
-gpui-kit = "0.12.0"
+gpui-kit = "1.1.0"
 
 # 构建期把 PE 版本信息（资源管理器文件属性可见）嵌进 hr-manager.exe，
 # 版本号取自上面的 [package] version——与 common\version.h 是双副本，

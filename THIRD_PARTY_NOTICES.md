@@ -59,7 +59,8 @@ Afterburner 的游戏内 OSD 本身就是 RTSS 渲染的（Afterburner 自己不
 - **gpui-kit**：GPUI 的整合包（窗口、事件循环、原生控件与默认资源），Apache License 2.0。
   面板直接编译进 `hr-manager.exe`，随产物分发，许可声明在仓库这一页留档即可
   （Apache-2.0 不要求随二进制附带源码）。
-- **GPUI**：gpui-kit 底层的 GPU 界面引擎（`gpui-pre-*` 系列），Apache License 2.0。
+- **GPUI**：gpui-kit 底层的 GPU 界面引擎，gpui-kit 1.0 起默认后端是官方 GPUI 0.3
+  （`gpui`、`gpui_platform` 系列），Apache License 2.0。
 - 版本由 `tools/hr-manager/Cargo.lock` 锁定。
 
 ## 其他依赖

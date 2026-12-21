@@ -5,7 +5,7 @@
 // 界面上下文不是 `Send`，所以回调只把 `UserEvent` 塞进通道，由界面事件循环
 // 取出后更新面板或执行动作。
 use std::sync::mpsc::Sender;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -40,12 +40,13 @@ pub fn build(tx: Sender<UserEvent>) -> Result<Tray, String> {
         .map_err(|e| format!("创建托盘失败：{}", e))?;
 
     let tx_menu = tx.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    // tray-icon 0.28（经 muda 0.22）起回调类型是 Option<Arc<dyn Fn(MenuEvent) + Send + Sync>>
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let id = event.id().0.clone();
         if let Some(ue) = menu_event(&id) {
             let _ = tx_menu.send(ue);
         }
-    }));
+    })));
     let tx_icon = tx;
     tray_icon::TrayIconEvent::set_event_handler(Some(move |event: tray_icon::TrayIconEvent| {
         use tray_icon::{MouseButton, MouseButtonState};

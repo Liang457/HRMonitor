@@ -134,7 +134,7 @@ pub fn run(minimized: bool) -> i32 {
             let slot: PanelSlotRef = Rc::new(RefCell::new(PanelSlot::default()));
             let open_on_start = !minimized || tray_slot.borrow().is_none();
             if open_on_start {
-                open_panel(cx, &core, &slot);
+                open_panel(cx, &core, &slot, &tray_slot);
             }
 
             spawn_status_thread(core.clone());
@@ -147,16 +147,13 @@ pub fn run(minimized: bool) -> i32 {
                 let tray_slot = tray_slot.clone();
                 let core = core.clone();
                 cx.on_window_closed(move |cx, window_id| {
-                    let mut current = slot.borrow_mut();
-                    if current.window.map(|w| w.window_id()) == Some(window_id) {
-                        current.entity = None;
-                        current.window = None;
-                        core.set_panel_open(false);
-                        close_panel_cleanup(&core);
-                        if tray_slot.borrow().is_none() && cx.windows().is_empty() {
-                            cx.quit();
-                        }
+                    let same_window =
+                        slot.borrow().window.map(|w| w.window_id()) == Some(window_id);
+                    if same_window {
+                        panel_closed(cx, &core, &slot, &tray_slot);
                     }
+                    // 开窗在途（窗口已建成、槽位还没写）时这里匹配不上：开窗任务在
+                    // 提交槽位前确认窗口还在，已关就自己走 panel_closed。
                 })
                 .detach();
             }
@@ -196,7 +193,7 @@ pub fn run(minimized: bool) -> i32 {
                                 push_toast(app, &loop_slot, &message);
                             }
                             UserEvent::OpenPanel => {
-                                open_panel(app, &loop_core, &loop_slot);
+                                open_panel(app, &loop_core, &loop_slot, &loop_tray);
                             }
                             UserEvent::RestartDaemon => {
                                 actions::spawn_daemon(&loop_core, DaemonAction::Restart);
@@ -249,9 +246,21 @@ fn panel_entity(slot: &PanelSlotRef) -> Option<Entity<ui::Panel>> {
 }
 
 /// 打开面板；若已打开则把它提到前台。
-fn open_panel(cx: &mut App, core: &Arc<Core>, slot: &PanelSlotRef) {
+///
+/// 开窗是异步的：`gpui_kit::open_window` 自 gpui-kit 0.13 起返回 Task，这里用
+/// cx.spawn 等它完成。窗口建成之前 PanelSlot 还是空的，在途期间再次调用本函数
+/// （托盘连点、单实例信号连发、启动回调与托盘事件撞在一起）靠 `Core::panel_opening`
+/// 挡回去，不然会开出第二个面板。
+fn open_panel(cx: &mut App, core: &Arc<Core>, slot: &PanelSlotRef, tray_slot: &TraySlot) {
     if let Some(window) = slot.borrow().window {
         let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    if core
+        .panel_opening
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return;
     }
 
@@ -271,22 +280,39 @@ fn open_panel(cx: &mut App, core: &Arc<Core>, slot: &PanelSlotRef) {
         titlebar.title = Some(PANEL_TITLE.into());
     }
     let core2 = core.clone();
-    match gpui_kit::open_window(options, cx, move |window, cx| {
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
         // 每次打开面板都重新读系统深浅色，用户切换主题后重开即生效。
         ui::theme::apply(ui::theme::system_mode(), Some(&mut *window), cx);
         cx.new(|cx| ui::Panel::new(core2, window, cx))
-    }) {
-        Ok((window, entity)) => {
-            // 圆角是 DWM 的事，gpui 不管；按窗口标题找回 hwnd 再设偏好。
-            win::round_panel_corners(PANEL_TITLE);
-            core.set_panel_open(true);
-            *slot.borrow_mut() = PanelSlot {
-                entity: Some(entity),
-                window: Some(window),
-            };
+    });
+    // Task 完成前被丢弃会取消开窗，所以必须 spawn 等它，不能丢；spawn 出来的
+    // Future 要 'static，core、slot、tray_slot 都先 clone 再 move 进去。
+    let core = Arc::clone(core);
+    let slot = slot.clone();
+    let tray_slot = tray_slot.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        match task.await {
+            Ok((window, entity)) => {
+                // 窗口可能在任务排到之前就被关掉：那时槽位还空着，on_window_closed
+                // 认不出它。提交前先确认窗口还在窗口表里；不在就走同一条关闭善后，
+                // 不能把已关闭的窗口写进槽位，否则面板永久打不开。
+                if cx.update(|app| app.windows().contains(&window)) {
+                    *slot.borrow_mut() = PanelSlot {
+                        entity: Some(entity),
+                        window: Some(window),
+                    };
+                    // 圆角是 DWM 的事，gpui 不管；按窗口标题找回 hwnd 再设偏好。
+                    win::round_panel_corners(PANEL_TITLE);
+                    core.set_panel_open(true);
+                } else {
+                    cx.update(|app| panel_closed(app, &core, &slot, &tray_slot));
+                }
+            }
+            Err(e) => eprintln!("面板打开失败：{}", e),
         }
-        Err(e) => eprintln!("面板打开失败：{}", e),
-    }
+        core.set_panel_opening(false);
+    })
+    .detach();
 }
 
 /// 把最新状态同步到面板实体。
@@ -332,6 +358,17 @@ fn close_panel_cleanup(core: &Arc<Core>) {
                 scan_job::clear_marker();
             }
         });
+    }
+}
+
+/// 面板窗口关闭后的善后：清槽位、复位 panel_open、跑扫描清理，无托盘且没有
+/// 别的窗口就退出。窗口关闭回调与开窗任务（提交槽位前发现窗口已关）共用同一段。
+fn panel_closed(cx: &mut App, core: &Arc<Core>, slot: &PanelSlotRef, tray_slot: &TraySlot) {
+    *slot.borrow_mut() = PanelSlot::default();
+    core.set_panel_open(false);
+    close_panel_cleanup(core);
+    if tray_slot.borrow().is_none() && cx.windows().is_empty() {
+        cx.quit();
     }
 }
 
