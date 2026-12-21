@@ -76,7 +76,16 @@ cmd /c tools\hr-manager\build.cmd :: build\hr-manager.exe            (Rust + gpu
   退出）；manager 启动时兜底确保 daemon 在跑（开机自启只拉起 manager，采集由这一下带起
   来），但 daemon 运行中被异常关闭只 toast 提示、**不再自动重启**（非扫描/非主动操作，
   `Core::daemon_stop_expected` 豁免过渡期）；面板右上角开关手动启停。
-  面板关闭即整体销毁（内存回落），托盘进程本身保留。
+  面板关闭即整体销毁窗口，托盘进程本身保留；但销毁窗口**不等于**进程内存回落，
+  gpui 运行时初始化过的页会一直驻留（实测面板关着仍 66 MB），要靠 `win::trim_process_memory`
+  主动归还。面板连续不可见满 5 分钟也按关闭处理：不可见 = 没有面板窗口，或 gpui 的
+  `is_visible()` 为假（最小化、被隐藏、切到别的虚拟桌面；被挡住仍算可见）。计时在
+  `hidden_release.rs`（平台无关、零依赖，单文件可测），gui.rs 每秒一拍：允许销毁时
+  `remove_window` 走与用户关闭同一条路（on_window_closed 清 PanelSlot、跑关闭善后），
+  **下一拍**再归还内存（窗口的堆对象到 update 结束才释放，顺序不能反）；面板重新可见
+  即复位。两条守卫下只归还内存、不销毁窗口：没有托盘；`scan_running` 或
+  `scan_needs_restore` 为真（自动关面板等于替用户放弃扫描）。时限可用测试用环境变量
+  `HR_MANAGER_HIDDEN_RELEASE_SECS` 缩短，不进设置、不写配置。
 - **依赖策略：业务代码不引第三方**。C++ 只用 Windows SDK（BLE 用自带 C++/WinRT）。Rust 端
   仅有的例外是 hr-manager 的 GUI 栈（gpui-kit + tray-icon + serde/serde_json）和构建期
   专用的 winresource（build.rs 嵌 PE 版本信息，不进运行时），Cargo.lock 锁

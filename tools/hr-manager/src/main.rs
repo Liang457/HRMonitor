@@ -13,6 +13,7 @@ mod cli;
 mod config;
 mod daemon_ctl;
 mod gui;
+mod hidden_release;
 mod integrations;
 mod names;
 mod proc;

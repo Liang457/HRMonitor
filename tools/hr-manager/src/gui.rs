@@ -7,6 +7,8 @@
 //     去读共享内存，不再推 JSON。
 //   * 单实例监听：阻塞等命名事件，第二个实例发来信号时请求打开面板。
 //   * 慢操作：重启 daemon / 扫描 / 启动 daemon 各自起临时线程，结果经通道回主线程。
+//   * 隐藏归还：面板连续不可见满 5 分钟（最小化、藏到别的桌面、没开面板都算）
+//     自动关掉面板，下一拍把内存还给系统；计时规则在 hidden_release.rs。
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -19,6 +21,7 @@ use gpui_kit::*;
 
 use crate::autostart;
 use crate::daemon_ctl as ctl;
+use crate::hidden_release::{self, HiddenRelease};
 use crate::names;
 use crate::scan_job;
 use crate::state::{Core, UserEvent};
@@ -31,7 +34,8 @@ const UI_TICK_MS: u64 = 100;
 /// 面板窗口标题。同时用于「找自己的窗口切深色标题栏」。
 const PANEL_TITLE: &str = "BLE 心率";
 
-/// 面板窗口与其实体。关闭窗口即整体释放。
+/// 面板窗口与其实体。关闭窗口即整体释放；隐藏满时限也会被自动关掉
+/// （见 hidden_release_tick）。
 struct PanelSlot {
     entity: Option<Entity<ui::Panel>>,
     window: Option<AnyWindowHandle>,
@@ -172,6 +176,8 @@ pub fn run(minimized: bool) -> i32 {
             let loop_tray = tray_slot.clone();
             let rx: Receiver<UserEvent> = rx;
             let mut last_slow = Instant::now();
+            // 面板隐藏计时从进程启动算起：--minimized 启动后没开过面板，满时限也归还一次
+            let mut release_state = HiddenRelease::new(Instant::now());
             cx.spawn(async move |cx: &mut AsyncApp| loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(UI_TICK_MS))
@@ -221,6 +227,13 @@ pub fn run(minimized: bool) -> i32 {
                     }
                     if due_slow {
                         slow_tasks(&loop_tray);
+                        hidden_release_tick(
+                            app,
+                            &loop_slot,
+                            &loop_tray,
+                            &loop_core,
+                            &mut release_state,
+                        );
                     }
                 });
             })
@@ -350,6 +363,44 @@ fn slow_tasks(tray_slot: &TraySlot) {
     if let Some(tray) = tray_slot.borrow().as_ref() {
         tray.sync_autostart(autostart::get().is_some());
     }
+}
+
+/// 每秒一轮：面板连续不可见满时限就关掉面板、归还内存（计时规则见 hidden_release.rs）。
+///
+/// 「不可见」= 没有面板窗口，或 gpui 判定窗口不可见：最小化、被隐藏、切到别的
+/// 虚拟桌面；被别的窗口挡住仍算可见。两种情况不关面板、只归还内存：没有托盘
+/// （纯面板模式，最后一个窗口关掉即退出）；扫描进行中或扫完等用户选表（关闭
+/// 善后会取消扫描、恢复 daemon，自动关面板等于替用户放弃扫描）。
+fn hidden_release_tick(
+    cx: &mut App,
+    slot: &PanelSlotRef,
+    tray_slot: &TraySlot,
+    core: &Arc<Core>,
+    state: &mut HiddenRelease,
+) {
+    let window = slot.borrow().window;
+    let visible = match window {
+        Some(window) => window
+            .update(cx, |_, window, _| window.is_visible())
+            .unwrap_or(false),
+        None => false,
+    };
+    if !state.due(Instant::now(), visible, hidden_release::limit()) {
+        return;
+    }
+    let scanning = core.scan_running.load(Ordering::SeqCst)
+        || core.scan_needs_restore.load(Ordering::SeqCst);
+    if tray_slot.borrow().is_some() && !scanning {
+        if let Some(window) = window {
+            // 与用户关闭面板同一条路：on_window_closed 清 PanelSlot、跑关闭善后。
+            // 归还内存排到下一拍——窗口的堆对象要到 update 结束才释放，同一拍
+            // 先归还会漏掉它们。所以这里直接 return，本轮不再碰面板实体。
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+            return;
+        }
+    }
+    win::trim_process_memory();
+    state.mark_released();
 }
 
 // ---------------------------------------------------------------- 后台线程

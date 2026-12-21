@@ -40,7 +40,6 @@ pub const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 /// SetInformationJobObject 的信息类：JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 pub const JOB_OBJECT_EXTENDED_LIMIT: i32 = 9;
-
 // GetStdHandle 的标准句柄号
 pub const STD_INPUT_HANDLE: u32 = -10i32 as u32;
 pub const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
@@ -263,6 +262,8 @@ extern "system" {
         size: u32,
     ) -> i32;
     pub fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+    /// 设进程工作集上下限；两个都传 usize::MAX 即 -1，等于清空工作集
+    pub fn SetProcessWorkingSetSize(process: Handle, min: usize, max: usize) -> i32;
 }
 
 #[link(name = "user32")]
@@ -455,4 +456,16 @@ pub fn round_panel_corners(title: &str) {
         }
         unsafe { Sleep(20) };
     }
+}
+
+/// 把工作集还给系统：清一次进程工作集，之后用到的页按需换入。失败静默。
+///
+/// 为什么要做：销毁窗口只释放窗口对象，gpui 运行时初始化过的页会一直驻留
+/// （实测面板关着仍 66 MB），Windows 没有内存压力就不回收。实测清一次后托盘态
+/// 工作集落到 2～3 MB，重开面板只多约 50 ms。私有提交不因此减少。没有叠
+/// HeapCompact / HeapOptimizeResources：带上它们实测私有提交同样不降，工作集
+/// 也一样，只多两个调用。
+pub fn trim_process_memory() {
+    // 两个上限都传 usize::MAX，即 (SIZE_T)-1：清空工作集。
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }

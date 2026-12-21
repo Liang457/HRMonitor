@@ -3463,7 +3463,7 @@ dependencies = [
 
 [[package]]
 name = "hr-manager"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "gpui-kit",
  "serde",
