@@ -34,7 +34,7 @@ fn main() {
     res.set("ProductName", "HRMonitor");
     res.set("FileVersion", &v);
     res.set("ProductVersion", &v);
-    res.set("LegalCopyright", "MIT License");
+    res.set("LegalCopyright", "AGPL-3.0-or-later");
     res.set_version_info(winresource::VersionInfo::FILEVERSION, numeric);
     res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, numeric);
     if let Err(e) = res.compile() {

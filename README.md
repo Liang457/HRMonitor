@@ -47,7 +47,7 @@ hr-manager 的 GUI 栈（gpui-kit + tray-icon）与构建期嵌版本信息的 w
 ```
 HRMonitor\
 ├─ README.md
-├─ LICENSE                     本仓库自己的代码：MIT
+├─ LICENSE                     本仓库自己的代码：AGPL-3.0-or-later（tm-plugin 除外）
 ├─ THIRD_PARTY_NOTICES.md      第三方组件授权说明
 ├─ common\
 │  ├─ hr_shared.h              共享内存协议（daemon 与两个插件共用的唯一定义）
@@ -56,7 +56,7 @@ HRMonitor\
 │  └─ version.rc.in            各 exe/DLL 共用的版本资源模板（各组件目录里有自己的壳）
 ├─ daemon\                     hr-daemon.exe（C++，x64）：采集 + 写共享内存
 ├─ ab-plugin\                  afterburner_hr_plugin.dll（C++，x86）：Afterburner 监控数据源
-├─ tm-plugin\                  trafficmonitor_hr_plugin.dll（C++，x64）：TrafficMonitor 插件
+├─ tm-plugin\                  trafficmonitor_hr_plugin.dll（C++，x64）：TrafficMonitor 插件（目录内自带 LICENSE，单独按 MIT 发布）
 ├─ tools\
 │  ├─ hr-manager\              hr-manager.exe（Rust + gpui-kit）：托盘/原生面板/CLI
 │  │  └─ src\ui\               原生面板（配色/布局/动作，直接编译进 exe）
@@ -109,7 +109,8 @@ Artifacts，推 `v*` 标签建 Release 并附完整发行包。面板直接编�
 单独的构建步骤。组装/校验/压缩都收在 `scripts\pack.ps1`，本地打一个同样的包：
 `powershell -ExecutionPolicy Bypass -File scripts\pack.ps1`（产物在 `dist\`）。
 发行目录的根只放 exe 和 README.md，其余各归子目录：`config\`（示例配置）、`docs\`
-（LICENSE、THIRD_PARTY_NOTICES.md）、`plugins\`（两个 DLL 和各自的同名 json）、
+（LICENSE、LICENSE-tm-plugin.txt、LICENSE-TrafficMonitor-PluginInterface.txt、
+THIRD_PARTY_NOTICES.md）、`plugins\`（两个 DLL 和各自的同名 json）、
 `scripts\`。运行后生成的日志落在 `log\`，根目录不会多出别的东西。
 `tm-plugin\PluginInterface.h` 取自
 TrafficMonitor V1.86，是"反996许可证"，发布前看一眼
@@ -393,9 +394,12 @@ Afterburner 通常以管理员身份运行（实测普通权限连 `taskkill` �
 
 ## 许可证
 
-本仓库自己的代码是 MIT，见 [LICENSE](LICENSE)。有一个第三方组件不在这条许可下，发布前
-读一遍 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
+本仓库自己的代码是 [AGPL-3.0-or-later](LICENSE)，`tm-plugin/` 例外：它包含 TrafficMonitor 的
+`PluginInterface.h`（"Anti 996" 许可，MIT 加两条劳工条款），AGPL 不允许叠加这类附加限制，所以
+整个目录单独按 [MIT](tm-plugin/LICENSE) 发布。提交 `921e715` 及之前的版本整体按 MIT 发布。
+发布前读一遍 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
 
 | 文件 | 来源 | 许可 |
 |---|---|---|
-| `tm-plugin/PluginInterface.h` | TrafficMonitor (zhongyang219) | "Anti 996" License v1.0，分发时要原样带上版权声明和许可证全文。不想带上就删掉 `tm-plugin/`，只用 Afterburner 那条链路，它不受影响 |
+| `tm-plugin/` | 本仓库 | MIT，见 `tm-plugin/LICENSE`；发行包里是 `docs\LICENSE-tm-plugin.txt` |
+| `tm-plugin/PluginInterface.h` | TrafficMonitor (zhongyang219) | "Anti 996" License v1.0，分发时要原样带上版权声明和许可证全文（发行包里是 `docs\LICENSE-TrafficMonitor-PluginInterface.txt`）。不想带上就删掉 `tm-plugin/`，只用 Afterburner 那条链路，它不受影响 |

@@ -10,7 +10,7 @@
 #   HRMonitor-<版本>-win64\
 #     hr-daemon.exe  hr-manager.exe  README.md
 #     config\hr-daemon.ini            示例配置
-#     docs\LICENSE、THIRD_PARTY_NOTICES.md
+#     docs\LICENSE、LICENSE-tm-plugin.txt、LICENSE-TrafficMonitor-PluginInterface.txt、THIRD_PARTY_NOTICES.md
 #     plugins\两个插件 DLL + 同名 .json（面板接入区的安装步骤与目录设置）
 #     scripts\                        迁移/工具脚本原样带上
 #
@@ -134,6 +134,9 @@ foreach ($j in $pluginJsons) {
 }
 Copy-Item -LiteralPath (Join-Path $Root 'LICENSE')                -Destination (Join-Path $stage 'docs\LICENSE')
 Copy-Item -LiteralPath (Join-Path $Root 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $stage 'docs\THIRD_PARTY_NOTICES.md')
+# tm-plugin 单独按 MIT 发布：随包带上它自己的 LICENSE，以及它内置头文件的 Anti-996 许可全文
+Copy-Item -LiteralPath (Join-Path $Root 'tm-plugin\LICENSE')                     -Destination (Join-Path $stage 'docs\LICENSE-tm-plugin.txt')
+Copy-Item -LiteralPath (Join-Path $Root 'third_party\trafficmonitor-LICENSE.txt') -Destination (Join-Path $stage 'docs\LICENSE-TrafficMonitor-PluginInterface.txt')
 Copy-Item -LiteralPath (Join-Path $Root 'scripts') -Destination (Join-Path $stage 'scripts') -Recurse
 
 Compress-Archive -Path $stage -DestinationPath $zip -Force

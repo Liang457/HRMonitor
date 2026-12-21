@@ -26,6 +26,14 @@
 #define HR_FILETYPE 0x1L
 #endif
 
+// License shown in the LegalCopyright field. Own components default to
+// AGPL-3.0-or-later; a component whose directory ships under a different
+// license defines HR_LICENSE in its version.rc shell before including this
+// file (tm-plugin does: that directory stays MIT, see THIRD_PARTY_NOTICES.md).
+#ifndef HR_LICENSE
+#define HR_LICENSE "AGPL-3.0-or-later"
+#endif
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION    HR_VERSION_MAJOR,HR_VERSION_MINOR,HR_VERSION_PATCH,0
  PRODUCTVERSION HR_VERSION_MAJOR,HR_VERSION_MINOR,HR_VERSION_PATCH,0
@@ -46,7 +54,7 @@ BEGIN
             VALUE "FileVersion",     HR_VERSION_STRING
             VALUE "ProductName",     "HRMonitor"
             VALUE "ProductVersion",  HR_VERSION_STRING
-            VALUE "LegalCopyright",  "MIT License"
+            VALUE "LegalCopyright",  HR_LICENSE
         END
     END
     BLOCK "VarFileInfo"

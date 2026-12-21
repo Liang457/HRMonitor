@@ -22,6 +22,8 @@ cmd /c tools\hr-manager\build.cmd :: build\hr-manager.exe            (Rust + gpu
   编译统一带 `/W4 /sdl /guard:cf /Zi`（PDB 落 `build\`，崩溃转储要靠它符号化），保持零警告；
   两个插件的 build.cmd 末尾有 dumpbin 自查（机器码架构 + 未修饰导出名），改了导出签名先想过这关。
   每个组件还链一份版本资源：各自的 version.rc 壳 → `common\version.rc.in`，rc.exe 编译。
+  壳里可用 `#define HR_LICENSE "…"` 覆盖 LegalCopyright（默认 AGPL-3.0-or-later；`tm-plugin`
+  单独按 MIT 发布，在 `tm-plugin\version.rc` 里覆盖为 MIT，原因见 `THIRD_PARTY_NOTICES.md`）。
 - C++ 全部 `/MT` 静态 CRT，目标机器不装 VC++ 运行库。
 - 不用手表即可验证整条链路：`build\hr-manager.exe set demo 1 && build\hr-manager.exe restart`，
   然后 `pwsh -File tools\mahm-probe\mahm-probe.ps1 -Filter Heart` 看 Afterburner 共享内存里的值；

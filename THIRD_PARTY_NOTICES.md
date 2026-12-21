@@ -1,7 +1,8 @@
 # 第三方组件说明
 
-本仓库自己的代码是 MIT，见 `LICENSE`。下面这几个第三方组件不在 MIT 之下，发布和分发
-时要留意。
+本仓库自己的代码是 AGPL-3.0-or-later，见根目录 `LICENSE`。例外是 `tm-plugin/`：它包含下面这份
+TrafficMonitor 头文件，Anti-996 的附加条款与 AGPL 不相容，所以整个目录单独按 MIT 发布，见
+`tm-plugin/LICENSE`。下面这几个第三方组件不在仓库自己的许可之下，发布和分发时要留意。
 
 ## `tm-plugin/PluginInterface.h` —— TrafficMonitor 插件接口
 
@@ -20,6 +21,10 @@
 这个头文件在本仓库里被分发，所以本仓库要一直带着 `third_party/trafficmonitor-LICENSE.txt`
 （已包含），`PluginInterface.h` 的文件头版权声明不能删。严格的解读下，第 2/3 条会跟到
 包含它的分发件上。
+
+因此 `tm-plugin/` 的自有代码不并入根目录的 AGPL，保持 MIT：MIT 不禁止附加条款，能与这份头文件
+并存。发行包里对应三份文件：`docs\LICENSE-tm-plugin.txt`（tm-plugin 的 MIT）、
+`docs\LICENSE-TrafficMonitor-PluginInterface.txt`（Anti-996 全文）与本说明。
 
 想完全避开这份许可证就删掉 `tm-plugin/`（连任务栏显示一起不要），游戏内 OSD 那条链路
 （`ab-plugin/` + Afterburner）不受影响。界面本身是纯虚类声明、靠 vtable 顺序对齐的 ABI，
