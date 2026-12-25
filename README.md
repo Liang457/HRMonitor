@@ -404,3 +404,5 @@ Afterburner 通常以管理员身份运行（实测普通权限连 `taskkill` �
 |---|---|---|
 | `tm-plugin/` | 本仓库 | MIT，见 `tm-plugin/LICENSE`；发行包里是 `docs\LICENSE-tm-plugin.txt` |
 | `tm-plugin/PluginInterface.h` | TrafficMonitor (zhongyang219) | "Anti 996" License v1.0，分发时要原样带上版权声明和许可证全文（发行包里是 `docs\LICENSE-TrafficMonitor-PluginInterface.txt`）。不想带上就删掉 `tm-plugin/`，只用 Afterburner 那条链路，它不受影响 |
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
